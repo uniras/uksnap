@@ -39,6 +39,40 @@ async function kept(dir, name) {
   } catch { return null; }
 }
 
+// --- Range requests ---
+// Content-Range is hidden from other origins on hosts such as GitHub Pages, so the size comes from Content-Length instead.
+// A plain HEAD would not do: it can report the size after compression.
+// no-store matters: an aborted response left in the HTTP cache can break the full download that follows
+async function sizeOf(url) {
+  const stop = new AbortController();
+  const r = await nativeFetch(url, { headers: { range: "bytes=0-" }, cache: "no-store", signal: stop.signal });
+  const out = { status: r.status, size: r.status === 206 ? Number(r.headers.get("content-length")) : 0, open: !!r.headers.get("content-range") };
+  stop.abort();
+  return out;
+}
+async function readRange(url, o, n, init) {
+  const r = await nativeFetch(url, { ...init, headers: { range: `bytes=${o}-${o + n - 1}` } });
+  if (r.status !== 206) { r.body?.cancel(); throw new Error(`Cannot read ${url} (HTTP ${r.status})`); }
+  return new Uint8Array(await r.arrayBuffer());
+}
+// Reads in 512 KB pieces and keeps them in memory
+function pieces(url, size) {
+  const PIECE = 512 * 1024, have = new Map();
+  const piece = (i) => {
+    if (!have.has(i)) have.set(i, readRange(url, i * PIECE, Math.min(PIECE, size - i * PIECE)).catch((e) => { have.delete(i); throw e; }));
+    return have.get(i);
+  };
+  return async (o, n) => {
+    const out = new Uint8Array(Math.max(0, Math.min(n, size - o))), first = Math.floor(o / PIECE);
+    const parts = await Promise.all(Array.from({ length: out.length ? Math.floor((o + out.length - 1) / PIECE) - first + 1 : 0 }, (_, k) => piece(first + k)));
+    parts.forEach((p, k) => {
+      const at = (first + k) * PIECE - o;               // where this piece starts in the output
+      out.set(p.subarray(Math.max(0, -at), out.length - at), Math.max(0, at));
+    });
+    return out;
+  };
+}
+
 // --- Images ---
 // Image ID: hash of the first 1 MB, the last 1 MB and the size. Same value whether opened as a file or by URL
 async function imageId(size, read) {
@@ -55,15 +89,12 @@ async function openImage(source) {
     const id = await imageId(source.size, read);
     return { worker: false, distro: await DistroDisk.open(new BaseDisk({ size: source.size, identity: id, read }), { sha256: id }) };
   }
-  let size = 0;
-  const range = async (o, n) => {
-    const r = await nativeFetch(source, { headers: { range: `bytes=${o}-${o + n - 1}` } });
-    if (r.status !== 206) { r.body?.cancel(); throw new Error(r.ok ? "The server hosting the image does not support Range requests" : `Cannot read the image (HTTP ${r.status})`); }
-    size = Number(r.headers.get("content-range").split("/")[1]);
-    return new Uint8Array(await r.arrayBuffer());
-  };
-  await range(0, 1);
-  return { distro: { kind: "http", url: source, ignoreValidator: true, sha256: await imageId(size, range) } };
+  const { status, size, open } = await sizeOf(source);
+  if (!size) throw new Error(status === 200 ? "The server hosting the image does not support Range requests" : `Cannot read the image (HTTP ${status})`);
+  if (open) return { distro: { kind: "http", url: source, ignoreValidator: true, sha256: await imageId(size, (o, n) => readRange(source, o, n)) } };
+  // unkernel needs Content-Range to read the image by itself, so read it here instead
+  const read = pieces(source, size), id = await imageId(size, read);
+  return { worker: false, distro: await DistroDisk.open(new BaseDisk({ size, identity: id, read }), { sha256: id }) };
 }
 
 // --- Snapshots ---
@@ -72,19 +103,27 @@ async function readSnapshot(blob) {
   if (a === 0x1f && b === 0x8b) blob = await new Response(blob.stream().pipeThrough(new DecompressionStream("gzip"))).blob();
   return decodeSnapshot(new Uint8Array(await blob.arrayBuffer()));
 }
+// Identifies the published version by its contents: a gzip file ends with the checksum and size of the data in it.
+// ETag and Last-Modified are only a fallback, because GitHub Pages changes them for every file on every deployment
+async function versionOf(url) {
+  try {
+    const { status, size } = await sizeOf(url);
+    if (size > 8 && url.endsWith(".snap")) return { size, tag: `${size}:${await readRange(url, size - 8, 8, { cache: "no-store" })}` };
+    if (status !== 200 && status !== 206) return { size, tag: null };
+    const h = (await nativeFetch(url, { method: "HEAD", cache: "no-cache" })).headers;
+    return { size, tag: h.get("etag") ?? h.get("last-modified") ?? h.get("content-length") };
+  } catch { return { size: 0, tag: null }; }            // offline: use what we have
+}
 // Use the copy in OPFS if it matches the published version; otherwise download it and store it in OPFS
 async function fetchSnapshot(url, { status, log }) {
-  const dir = await opfs(), have = dir && await kept(dir, url);
-  const tag = await nativeFetch(url, { method: "HEAD", cache: "no-cache" })
-    .then((r) => r.ok ? [r.headers.get("etag") ?? r.headers.get("last-modified"), r.headers.get("content-length")].join() : null, () => null);
+  const dir = await opfs(), have = dir && await kept(dir, url), { size, tag } = await versionOf(url);
   if (have && (tag === null || tag === have.meta.tag)) return have.file;
   const res = await nativeFetch(url, { cache: "no-cache" });
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  const total = Number(res.headers.get("content-length"));
   let got = 0;
   const body = res.body.pipeThrough(new TransformStream({ transform(b, c) {
     got += b.length;
-    status(`Downloading snapshot: ${(got / MB).toFixed(0)}${total ? " / " + (total / MB).toFixed(0) : ""} MB`);
+    status(`Downloading snapshot: ${(got / MB).toFixed(0)}${size ? " / " + (size / MB).toFixed(0) : ""} MB`);
     c.enqueue(b);
   } }));
   const raw = url.endsWith(".snap") ? body.pipeThrough(new DecompressionStream("gzip")) : body;

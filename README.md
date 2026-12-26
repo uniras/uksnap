@@ -162,7 +162,7 @@ Paste a `Dockerfile` and a `setup.sh` into [build/](https://uniras.github.io/uks
 
 - **Freezing**: the snapshot feature of unkernel saves the whole memory of Linux. Imported modules and running processes come back exactly as they were.
 - **Applying changes by forking**: a Python process waits with FastAPI already imported. Every time you apply a change, it forks and the child runs your code, so the heavy imports are never repeated ([runners/uksnap_fastapi.py](runners/uksnap_fastapi.py)).
-- **Storing in OPFS**: downloaded `.snap` files and saved states are kept inside the browser (OPFS). A `.snap` is downloaded again when a newer version is published.
+- **Storing in OPFS**: downloaded `.snap` files and saved states are kept inside the browser (OPFS). A `.snap` is downloaded again only when its contents change, not every time the site is deployed.
 
 ## Use it from a local HTML file
 
