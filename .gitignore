@@ -1,0 +1,7 @@
+node_modules/
+_site/
+built/
+# Built by GitHub Actions, not kept in the repository
+images/*.erofs
+images/*.snap
+images/*.packages.md
