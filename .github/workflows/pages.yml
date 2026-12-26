@@ -1,0 +1,78 @@
+# On push to main, build an .erofs and a .snap from each Dockerfile in images/ and publish them to GitHub Pages with the site
+# Before the first run: set Settings > Pages > Source to "GitHub Actions"
+name: Pages
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      rebuild:
+        description: Rebuild the images even if nothing changed, to update the software inside
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04-arm      # the images are arm64, so no emulation is needed
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ^24.20.0      # required by unkernel
+
+      # Reuse the previous images unless a file that affects them has changed
+      # (a rebuild changes the .snap, and every user would have to download it again)
+      - name: Look for previous images
+        id: cache
+        uses: actions/cache/restore@v6
+        with:
+          path: built
+          key: images-${{ hashFiles('images/**', 'runners/**', 'tools/**', 'setup.js', 'package-lock.json') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: images-${{ hashFiles('images/**', 'runners/**', 'tools/**', 'setup.js', 'package-lock.json') }}-
+      - name: Build images
+        id: images
+        if: steps.cache.outputs.cache-matched-key == '' || inputs.rebuild
+        run: |
+          rm -rf built
+          npm ci
+          sh tools/build-images.sh built
+      - name: Keep the images
+        if: steps.images.outcome == 'success'
+        uses: actions/cache/save@v6
+        with:
+          path: built
+          key: ${{ steps.cache.outputs.cache-primary-key }}
+
+      - name: Assemble the site
+        run: |
+          mkdir _site
+          git archive HEAD | tar -x -C _site
+          rm -rf _site/.github _site/tools _site/package*.json
+          cp built/* _site/images/
+          ls -lh _site/images
+          du -sh _site
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: _site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v5
