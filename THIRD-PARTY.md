@@ -1,0 +1,8 @@
+# Third-party software
+
+uksnap is built on the following software and services.
+
+- **[unkernel](https://github.com/pithings/unkernel)**: the Linux kernel compiled to WebAssembly. The snapshot feature comes from here too. The SDK is MIT and the kernel is GPL-2.0. It is loaded from jsDelivr and not included in this repository.
+- **[unoci](https://github.com/taeold/unoci)**: a WASM converter that turns container images into erofs (MIT), and a service that serves official images (unoci.dev). `build/` loads the converter from jsDelivr, and `tools/` installs it from npm. The boot files written by `tools/build-image.mjs` also come from unoci.
+
+For the contents of the images in `images/`, see [images/README.md](images/README.md).

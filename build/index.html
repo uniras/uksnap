@@ -1,0 +1,323 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>uksnap build</title>
+<!--
+  Builds a Dockerfile into an .erofs inside the browser, boots it, runs setup.sh, and freezes the result into a .snap. Needs neither a server nor Wisp.
+
+    FROM:    boot the image served by unoci.dev as it is
+    RUN:     run the command inside the booted Linux. pip and npm reach the network through fetch()
+    Convert: pack the files into a tar and turn it into an erofs with the unoci converter (WASM)
+    Freeze:  boot from the erofs, run setup.sh, and save the whole memory when it ends
+
+  Supported: FROM (single stage), RUN, COPY (heredoc only), ADD (URL only), ENV, WORKDIR
+  Ignored: EXPOSE, CMD, ENTRYPOINT (start things in setup.sh instead)
+  Not supported: apk / apt (their servers do not allow CORS), multi-stage builds, ARG, USER
+-->
+<style>
+:root {
+  color-scheme: light dark;
+  --bg: light-dark(#e9edec, #15191a); --panel: light-dark(#fafbfa, #1c2223);
+  --ink: light-dark(#1c2829, #dfe6e4); --sub: light-dark(#566566, #93a2a1);
+  --line: light-dark(#c8d1cf, #333d3e); --accent: light-dark(#a83f14, #f0936a);
+  --on-accent: light-dark(#fff, #24120a); --err: light-dark(#a3202c, #ff9a9a);
+  --mono: "Cascadia Mono", Consolas, Menlo, "BIZ UDGothic", "MS Gothic", monospace;
+}
+* { box-sizing: border-box; }
+body { margin: 0; height: 100dvh; display: grid; grid-template-rows: auto minmax(0, 1fr); background: var(--bg); color: var(--ink); font: 14px/1.6 "Segoe UI", "Hiragino Sans", "Yu Gothic UI", Meiryo, system-ui, sans-serif; }
+header { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 10px 16px; }
+h1 { font: 600 15px var(--mono); margin: 0; }
+#status { flex: 1 1 200px; color: var(--sub); font-variant-numeric: tabular-nums; }
+button { font: inherit; color: inherit; background: var(--panel); border: 1px solid var(--line); border-radius: 5px; padding: 4px 12px; cursor: pointer; }
+select, input { font: inherit; color: inherit; background: var(--panel); border: 1px solid var(--line); border-radius: 5px; padding: 3px 6px; }
+label { color: var(--sub); }
+button.main { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 600; }
+button:disabled { opacity: .5; cursor: default; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+main { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr)); gap: 12px; padding: 0 16px 16px; min-height: 0; }
+#edit { display: grid; grid-template-rows: auto minmax(180px, 3fr) auto minmax(130px, 2fr); gap: 4px; min-height: 0; }
+textarea, pre { margin: 0; width: 100%; min-height: 0; background: var(--panel); color: inherit; border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; font: 13px/1.6 var(--mono); resize: none; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+pre { min-height: 260px; }
+pre .step { font-weight: 700; } pre .err { color: var(--err); }
+</style>
+</head>
+<body>
+<header>
+  <h1>uksnap build</h1>
+  <span id="status" role="status">Ready to build</span>
+  <label>Template <select id="template"></select></label>
+  <label>Memory <input id="memory" type="number" min="256" max="1984" step="64" value="512"> MB</label>
+  <button id="build" class="main">Build</button>
+  <button id="freeze" disabled>Boot and freeze</button>
+  <button id="save" disabled>Save .erofs</button>
+  <button id="savesnap" disabled>Save .snap</button>
+  <button id="load">Open .erofs</button>
+</header>
+<main>
+<div id="edit">
+  <label for="src">Dockerfile</label>
+  <textarea id="src" spellcheck="false"></textarea>
+  <label for="setup">setup.sh (runs after boot; the machine is frozen when it ends)</label>
+  <textarea id="setup" spellcheck="false"></textarea>
+</div>
+<pre id="log" tabindex="0" aria-label="Log"></pre>
+</main>
+<script type="module">
+import { createKernel, fetchRoutes } from "https://cdn.jsdelivr.net/npm/unkernel@0.3.0-261211-8c60aa6/dist/web.mjs";
+import { boot, download } from "../uksnap.js";
+import { runSetup } from "../setup.js";
+const UNOCI_WASM = "https://cdn.jsdelivr.net/npm/@unoci/cli@0.1.1/wasm/unoci.wasm";
+const $ = (id) => document.getElementById(id);
+const enc = new TextEncoder(), dec = new TextDecoder();
+function log(text, cls = "") {
+  const s = document.createElement("span");
+  s.className = cls; s.textContent = text;
+  $("log").append(s); $("log").scrollTop = $("log").scrollHeight;
+}
+const status = (t) => { $("status").textContent = t; };
+const here = (p) => new URL(p, location.href).href;
+const TEMPLATES = {
+  FastAPI: { memory: 512, text: `FROM python:3.13-alpine
+RUN pip install fastapi uvicorn jinja2 python-multipart
+ADD ${here("../runners/uksnap_fastapi.py")} /opt/uksnap/uksnap_fastapi.py
+`, setup: `set -e
+python3 /opt/uksnap/uksnap_fastapi.py &
+until [ -e /run/uksnap/ready ]; do kill -0 $!; sleep 0.2; done
+` },
+  "Node + Hono": { memory: 768, text: `FROM node:24-alpine
+WORKDIR /app
+RUN rm -rf /usr/local/include /opt/yarn* && npm init -y >/dev/null && npm install hono @hono/node-server
+COPY <<EOF /app/server.mts
+import { serve } from "@hono/node-server";
+import { Hono } from "hono";
+const app = new Hono();
+app.get("/", (c) => c.json({ hello: "uksnap", node: process.version }));
+serve({ fetch: app.fetch, port: 3000 });
+EOF
+`, setup: `set -e
+node server.mts &
+# Wait until it responds. Pages opened here are fast from the first request after resuming
+until wget -qO- http://127.0.0.1:3000/ 2>/dev/null; do kill -0 $!; sleep 0.2; done
+` },
+  "Plain Python": { memory: 512, text: `FROM python:3.13-alpine
+WORKDIR /srv
+RUN echo "hello" > index.html
+`, setup: `set -e
+python3 -m http.server 8000 &
+until wget -qO- http://127.0.0.1:8000/ 2>/dev/null; do kill -0 $!; sleep 0.2; done
+` },
+};
+for (const name of Object.keys(TEMPLATES)) $("template").add(new Option(name));
+let touched = false;
+const fill = () => { const t = TEMPLATES[$("template").value]; $("src").value = t.text; $("setup").value = t.setup; $("memory").value = t.memory; touched = false; };
+$("src").oninput = $("setup").oninput = () => { touched = true; };
+$("template").onchange = () => { if (!touched || confirm("Replace what you wrote with the template?")) fill(); };
+fill();
+
+// --- Dockerfile ---
+function parse(text) {
+  const lines = text.replaceAll("\r\n", "\n").split("\n"), steps = [];
+  for (let i = 0; i < lines.length; i++) {
+    let line = lines[i];
+    if (/^\s*(#|$)/.test(line)) continue;
+    while (/\\\s*$/.test(line) && i + 1 < lines.length) {
+      const next = lines[++i];
+      line = line.replace(/\\\s*$/, "") + (/^\s*#/.test(next) ? "\\" : next);
+    }
+    const [, op, rest] = line.match(/^\s*(\w+)\s*([\s\S]*)$/) ?? [];
+    const step = { op: op?.toUpperCase(), arg: rest?.trim() ?? "", text: line.trim() };
+    const here = ["COPY", "RUN"].includes(step.op) && step.arg.match(/^<<(-?)(["']?)(\w+)\2\s*(.*)$/);
+    if (here) {
+      const body = [];
+      while (++i < lines.length && (here[1] ? lines[i].replace(/^\t+/, "") : lines[i]) !== here[3]) body.push(here[1] ? lines[i].replace(/^\t+/, "") : lines[i]);
+      if (i >= lines.length) throw new Error(`Unterminated heredoc (${here[3]})`);
+      step.body = body.join("\n") + "\n"; step.arg = here[4];
+    }
+    steps.push(step);
+  }
+  if (steps[0]?.op !== "FROM") throw new Error("The first instruction must be FROM");
+  return steps;
+}
+function imageUrl(ref) {
+  const name = ref.split(/\s/)[0], head = name.split("/")[0];
+  return "https://unoci.dev/v0/" + (name.includes("/") && /[.:]/.test(head) ? name : "docker.io/" + name);
+}
+
+// --- Networking without Wisp ---
+// PyPI and npm allow CORS, so the page serves the guest's HTTP requests with fetch()
+const rewrite = async (r, from, to) => new Response((await r.text()).replaceAll(from, to), { status: r.status, headers: { "content-type": r.headers.get("content-type") ?? "text/plain" } });
+const pass = (r) => new Response(r.body, { status: r.status, headers: { "content-type": "application/octet-stream" } });
+const net = () => fetchRoutes(undefined, {
+  "pypi.local": async (req) => {
+    const { pathname } = new URL(req.url);
+    if (pathname.startsWith("/files/")) return pass(await fetch("https://files.pythonhosted.org/" + pathname.slice(7)));
+    return rewrite(await fetch("https://pypi.org" + pathname, { headers: { accept: req.headers.get("accept") ?? "*/*" } }), "https://files.pythonhosted.org/", "http://pypi.local/files/");
+  },
+  "npm.local": async (req) => {
+    const { pathname } = new URL(req.url);
+    if (req.method !== "GET") return new Response("{}", { status: 404 });
+    const r = await fetch("https://registry.npmjs.org" + pathname);
+    return pathname.endsWith(".tgz") ? pass(r) : rewrite(r, "https://registry.npmjs.org/", "http://npm.local/");
+  },
+});
+const BUILD_ENV = {
+  PIP_INDEX_URL: "http://pypi.local/simple/", PIP_TRUSTED_HOST: "pypi.local", PIP_ROOT_USER_ACTION: "ignore",
+  PIP_DISABLE_PIP_VERSION_CHECK: "1", PIP_NO_CACHE_DIR: "1", PIP_PROGRESS_BAR: "off",
+  npm_config_registry: "http://npm.local/", npm_config_audit: "false", npm_config_fund: "false", npm_config_update_notifier: "false",
+};
+const PROFILE = "/etc/profile.d/unoci-env.sh";     // ENV of the image, read at boot
+
+async function stream(vm, script, args = [], opts = {}) {
+  const p = await vm.spawn("sh", ["-c", `[ -r ${PROFILE} ] && . ${PROFILE}; ${script}`, "sh", ...args], { pty: false, user: "root", ...opts });
+  const pump = async (s, cls) => { for await (const t of s.pipeThrough(new TextDecoderStream())) log(t, cls); };
+  const pumps = Promise.all([pump(p.stdout, ""), pump(p.stderr, "")]);
+  await p.stdin.close();
+  return { p, done: Promise.all([p.ended, pumps]).then(([end]) => end) };
+}
+
+// --- tar -> erofs (the unoci converter) ---
+async function toErofs(vm, id) {
+  const parts = new Map();
+  let x, size = 0;
+  const PART = 4 << 20;
+  const { instance } = await WebAssembly.instantiate(await (await fetch(UNOCI_WASM)).arrayBuffer(), { env: {
+    host_write_part(no, ptr, len) {
+      const at = (no - 1) * PART;
+      parts.set(at, new Uint8Array(x.memory.buffer, ptr >>> 0, len >>> 0).slice());
+      size = Math.max(size, at + (len >>> 0));
+      return 0;
+    },
+  } });
+  x = instance.exports;
+  const give = (b, fn) => {
+    const p = b.length ? x.wasm_alloc(b.length) >>> 0 : 0;
+    if (p) new Uint8Array(x.memory.buffer, p, b.length).set(b);
+    try { const rc = fn(p, b.length); if (rc) throw new Error(`erofs conversion error (${rc})`); } finally { if (p) x.wasm_free(p, b.length); }
+  };
+  give(enc.encode("kwroot"), (p, n) => x.erofs_init(PART, 1, p, n, 0, 0));
+  // Leave out virtual file systems and what unkernel overlays at boot
+  const skip = ["proc", "sys", "dev", "run", "tmp", "usr/lib/kw", "usr/bin/kwbox", "usr/lib/kw-image"];
+  const p = await vm.spawn("tar", ["-c", "-C", "/", ...skip.flatMap((s) => ["--exclude", s, "--exclude", "./" + s]), "."], { pty: false, user: "root" });
+  p.stdin.close();
+  let err = "", got = 0;
+  const errs = (async () => { for await (const t of p.stderr.pipeThrough(new TextDecoderStream())) err += t; })();
+  for await (const b of p.stdout) { got += b.length; give(b, x.erofs_push); status(`Converting to erofs: ${(got / 1048576).toFixed(0)} MB`); }
+  await errs;
+  const end = await p.ended;
+  if (end.code) throw new Error("tar failed: " + err);
+  for (const d of ["proc", "sys", "dev", "run", "tmp"]) give(enc.encode(d), (p, n) => x.erofs_ensure_dir(p, n, d === "tmp" ? 0o1777 : 0o755));
+  const text = enc.encode(id + "\n");
+  give(enc.encode("usr/lib/kw-image"), (p, n) => { let rc; give(text, (q, m) => { rc = x.erofs_add_file(p, n, 0o644, q, m); return rc; }); return rc; });
+  const rc = x.erofs_finish();
+  if (rc) throw new Error(`erofs conversion error (${rc})`);
+  const out = new Uint8Array(size);
+  for (const [at, b] of parts) out.set(b, at);
+  return out;
+}
+
+// --- Build ---
+const options = (extra) => ({ memoryMiB: 2048, log: (m) => console.debug(m), ...extra });
+async function build(text) {
+  const steps = parse(text), t0 = performance.now(), meta = { workdir: "/" };
+  let vm;
+  try {
+    for (const [i, step] of steps.entries()) {
+      const { op, arg, body } = step;
+      log(`\n[${i + 1}/${steps.length}] ${step.text}\n`, "step");
+      status(`${i + 1}/${steps.length} ${op}`);
+      const run = async (script, args, opts) => {
+        const end = await (await stream(vm, script, args, { cwd: meta.workdir, env: BUILD_ENV, ...opts })).done;
+        if (end.code !== 0) throw new Error(`${op} failed (${end.signal ? "signal " + end.signal : "exit code " + end.code})`);
+      };
+      const write = async (path, data) => {
+        const r = await vm.exec("sh", ["-c", 'mkdir -p "$(dirname "$1")" && cat > "$1"', "sh", path], { cwd: meta.workdir, user: "root", input: data });
+        if (r.exitCode) throw new Error(r.stderr);
+      };
+      if (op === "FROM") {
+        if (vm) throw new Error("Multi-stage builds are not supported");
+        vm = await createKernel(options({ distro: imageUrl(arg), net: net() }));
+        await vm.exec("true", [], { user: "root" });
+      } else if (op === "RUN") {
+        if (/^\[/.test(arg)) await run('"$@"', JSON.parse(arg));
+        else await run(body ?? arg);
+      } else if (op === "COPY") {
+        if (!body) throw new Error("COPY only supports heredocs (COPY <<EOF /path)");
+        await write(arg, body);
+      } else if (op === "ADD") {
+        const [url, path, ...more] = arg.split(/\s+/);
+        if (!/^https?:/.test(url) || !path || more.length) throw new Error("ADD only supports the form: ADD https://... /path");
+        const r = await fetch(url).catch(() => null);
+        if (!r?.ok) throw new Error(`Cannot fetch ${url} (${r ? "HTTP " + r.status : "blocked by CORS, or connection failed"})`);
+        await write(path.endsWith("/") ? path + new URL(url).pathname.split("/").pop() : path, new Uint8Array(await r.arrayBuffer()));
+      } else if (op === "WORKDIR") {
+        await run('mkdir -p "$1"', [arg]);
+        meta.workdir = arg.startsWith("/") ? arg : meta.workdir.replace(/\/$/, "") + "/" + arg;
+      } else if (op === "ENV") {
+        const pairs = arg.includes("=") ? [...arg.matchAll(/(\w+)=("(?:[^"\\]|\\.)*"|\S*)/g)].map(([, k, v]) => [k, v.replace(/^"|"$/g, "")]) : [arg.match(/^(\w+)\s+(.*)$/).slice(1)];
+        const lines = pairs.map(([k, v]) => `export ${k}='${v.replaceAll("'", "'\\''")}'\n`).join("");
+        const r = await vm.exec("sh", ["-c", `mkdir -p /etc/profile.d && cat >> ${PROFILE}`], { user: "root", input: lines });
+        if (r.exitCode) throw new Error(r.stderr);
+      } else if (["EXPOSE", "CMD", "ENTRYPOINT"].includes(op)) { if (op !== "EXPOSE") log(`${op} is ignored. Start things in setup.sh instead\n`); }
+      else throw new Error(`${op} is not supported`);
+    }
+    await vm.exec("sh", ["-c", "cat > /etc/uksnap-workdir"], { user: "root", input: meta.workdir + "\n" });
+    await vm.sync();
+    log("\nConvert to erofs\n", "step");
+    const id = "local-" + crypto.randomUUID();
+    const image = await toErofs(vm, id);
+    log(`Done: ${(image.length / 1048576).toFixed(1)} MB in ${((performance.now() - t0) / 1000).toFixed(0)} s\n`);
+    return new File([image], "image.erofs");
+  } finally { vm?.stop(); }
+}
+
+// --- Boot the built image, run setup.sh, and freeze when it ends ---
+async function freeze(file) {
+  log("\nBoot\n", "step");
+  status("Booting");
+  const t0 = performance.now(), sec = () => ((performance.now() - t0) / 1000).toFixed(1) + " s";
+  const box = await boot({ image: file, memory: Number($("memory").value), stateKey: null, log: (t) => log(t + "\n") });
+  try {
+    log("setup.sh\n", "step");
+    status("Running setup.sh");
+    await runSetup(box.vm, $("setup").value, { log: (t) => log(t + "\n") });
+    log(`Finished at ${sec()}\n`);
+    status("Freezing");
+    const snap = await box.snapshot();
+    log(`Frozen: ${(snap.size / 1048576).toFixed(1)} MB\n`);
+    box.stop();
+    log("\nResume from the frozen state\n", "step");
+    const again = await boot({ image: file, snapshot: snap, stateKey: null, log: (t) => log(t + "\n") });
+    try {
+      if (!again.resumed) throw new Error("Could not resume from the frozen state");
+    } finally { again.stop(); }
+    return snap;
+  } finally { box.stop(); }
+}
+
+let image = null, snap = null, name = "image";
+const job = (fn) => async () => {
+  const ids = ["build", "freeze", "save", "savesnap", "load"];
+  for (const b of ids) $(b).disabled = true;
+  try { await fn(); } catch (e) { log(`\n${e?.message ?? e}\n`, "err"); status("Failed"); console.error(e); }
+  $("build").disabled = $("load").disabled = false; $("freeze").disabled = $("save").disabled = !image; $("savesnap").disabled = !snap;
+};
+$("build").onclick = job(async () => {
+  $("log").replaceChildren(); image = snap = null;
+  name = { FastAPI: "fastapi", "Node + Hono": "hono" }[$("template").value] ?? "image";
+  image = await build($("src").value);
+  status(`Build finished (${(image.size / 1048576).toFixed(1)} MB)`);
+});
+$("freeze").onclick = job(async () => { snap = null; snap = await freeze(image); status(`Frozen (${(snap.size / 1048576).toFixed(1)} MB)`); });
+$("save").onclick = () => download(image, name + ".erofs");
+$("savesnap").onclick = () => download(snap, name + ".snap");
+$("load").onclick = () => {
+  const i = document.createElement("input");
+  i.type = "file"; i.accept = ".erofs";
+  i.onchange = () => { image = i.files[0]; snap = null; name = image.name.replace(/\.erofs$/, ""); $("freeze").disabled = $("save").disabled = false; $("savesnap").disabled = true; status(`Opened ${image.name}`); };
+  i.click();
+};
+</script>
+</body>
+</html>

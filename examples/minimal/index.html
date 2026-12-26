@@ -1,0 +1,22 @@
+<!DOCTYPE html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>uksnap: minimal example</title>
+<style>:root { color-scheme: light dark; } body { max-width: 40rem; margin: 2.5rem auto; padding: 0 1rem; font: 16px/1.7 system-ui, sans-serif; } pre { font: 14px/1.6 Consolas, Menlo, monospace; white-space: pre-wrap; }</style>
+<h1>Linux remembers your visits</h1>
+<p>This uses no image, only the busybox bundled with unkernel. Every reload picks up where the last visit left off.</p>
+<pre id="out">Booting</pre>
+<button id="reset">Start over</button>
+<script type="module">
+import { boot } from "../../uksnap.js";
+const out = document.getElementById("out");
+try {
+  const box = await boot();
+  const text = await box.sh(`echo "opened at $(date +%T)" >> /tmp/visits; uname -srm; cat /tmp/visits`);
+  out.textContent = `${box.resumed ? `Resumed from ${box.resumed}` : "First boot"}\n\n${text}`;
+  await box.save();
+  document.getElementById("reset").onclick = async () => { await box.reset(); location.reload(); };
+} catch (e) { out.textContent = e.message; }
+</script>
+</html>

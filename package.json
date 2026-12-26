@@ -1,0 +1,15 @@
+{
+  "name": "uksnap",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Start unkernel (Linux in the browser) from an already-booted state",
+  "type": "module",
+  "license": "MIT",
+  "scripts": {
+    "images": "sh tools/build-images.sh images"
+  },
+  "devDependencies": {
+    "@unoci/cli": "0.1.1",
+    "unkernel": "0.3.0-261211-8c60aa6"
+  }
+}

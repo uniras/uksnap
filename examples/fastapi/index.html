@@ -1,0 +1,110 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Memo pad (FastAPI in the browser)</title>
+
+<!-- Backend -->
+<script type="text/x-python" data-file="main.py">
+from fastapi import FastAPI
+from pydantic import BaseModel, Field
+import db
+
+app = FastAPI()
+
+class Memo(BaseModel):
+    text: str = Field(min_length=1, max_length=100)
+
+@app.get("/api/memos")
+def list_memos():
+    return db.all()
+
+@app.post("/api/memos")
+def add_memo(memo: Memo):
+    return db.add(memo.text)
+
+@app.delete("/api/memos/{memo_id}")
+def delete_memo(memo_id: int):
+    db.delete(memo_id)
+    return {"ok": True}
+</script>
+
+<script type="text/x-python" data-file="db.py">
+import sqlite3
+
+def connect():
+    con = sqlite3.connect("/app/data.db")
+    con.row_factory = sqlite3.Row
+    con.execute("create table if not exists memo(id integer primary key, text text)")
+    return con
+
+def all():
+    with connect() as con:
+        return [dict(r) for r in con.execute("select * from memo order by id desc")]
+
+def add(text):
+    with connect() as con:
+        cur = con.execute("insert into memo(text) values(?)", (text,))
+        return {"id": cur.lastrowid, "text": text}
+
+def delete(memo_id):
+    with connect() as con:
+        con.execute("delete from memo where id = ?", (memo_id,))
+</script>
+
+<!-- This is all it takes to run the Python above -->
+<script type="module">
+import { fastapi } from "../../fastapi.js";
+fastapi({ image: "../../images/fastapi.erofs", snapshot: "../../images/fastapi.snap", prefix: "/api/" });
+</script>
+
+<style>
+:root { color-scheme: light dark; }
+body { max-width: 34rem; margin: 2.5rem auto; padding: 0 1rem; font: 16px/1.7 "Segoe UI", "Hiragino Sans", "Yu Gothic UI", Meiryo, system-ui, sans-serif; background: light-dark(#fafbfa, #1c2223); color: light-dark(#1c2829, #dfe6e4); }
+form { display: flex; gap: .5rem; }
+input, button { font: inherit; color: inherit; background: none; border: 1px solid light-dark(#b9c4c2, #45504f); border-radius: 6px; padding: .3rem .7rem; }
+input { flex: 1; min-width: 0; } button { cursor: pointer; }
+ul { list-style: none; padding: 0; } li { display: flex; align-items: center; gap: .5rem; padding: .45rem 0; border-bottom: 1px solid light-dark(#dbe2e0, #333d3e); }
+li span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+#msg { color: light-dark(#a3202c, #ff9a9a); min-height: 1.7em; margin: .3rem 0; }
+</style>
+</head>
+<body>
+<h1>Memo pad</h1>
+<form id="form"><input id="text" aria-label="Memo" placeholder="Memo" autocomplete="off"><button>Add</button></form>
+<p id="msg" role="alert"></p>
+<ul id="memos"></ul>
+
+<!-- Frontend: plain fetch only -->
+<script type="module">
+const $ = (id) => document.getElementById(id);
+async function api(path, init) {
+  const r = await fetch(path, init);
+  const body = r.headers.get("content-type")?.includes("json") ? await r.json() : await r.text();
+  if (!r.ok) throw new Error(body?.detail?.[0]?.msg ?? body?.detail ?? `HTTP ${r.status}`);
+  return body;
+}
+async function show() {
+  const memos = await api("/api/memos");
+  $("memos").replaceChildren(...memos.map((m) => {
+    const li = document.createElement("li"), s = document.createElement("span"), b = document.createElement("button");
+    s.textContent = m.text; b.textContent = "Delete";
+    b.onclick = async () => { await api(`/api/memos/${m.id}`, { method: "DELETE" }); show(); };
+    li.append(s, b);
+    return li;
+  }));
+  $("msg").textContent = "";
+}
+$("form").onsubmit = async (e) => {
+  e.preventDefault();
+  try {
+    await api("/api/memos", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ text: $("text").value }) });
+    $("text").value = "";
+    await show();
+  } catch (err) { $("msg").textContent = err.message; }
+};
+addEventListener("uksnap:ready", show);      // on startup, and whenever the code is applied
+</script>
+</body>
+</html>
