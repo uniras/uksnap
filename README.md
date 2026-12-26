@@ -53,7 +53,16 @@ console.log(await (await fetch("/api/hello")).json());
 - A developer panel appears at the bottom of the page. Edit the Python and press `Ctrl+Enter` to apply it. Pass `panel: false` to hide the panel.
 - You can add external files with `<script type="text/x-python" src="lib.py">`, or by dropping them onto the panel.
 - `window` receives a `uksnap:ready` event on startup and whenever the code is applied.
-- "Save state" in the panel saves everything, including SQLite data, and the page continues from there next time.
+
+### Saving
+
+"Save state" in the panel saves the running Linux in the browser, including SQLite data and the code you applied. The page continues from there next time. If the Python in the HTML has changed since then, the HTML wins and only the data is kept.
+
+- **Auto-save** can be switched on in the panel, and the choice is remembered for each page. Pass `autosave: true` to turn it on by default. It saves a few seconds after the last change. Each save writes the whole memory (about 94 MB for the FastAPI image), so it is off by default.
+- **Leaving with unsaved changes** shows the browser's confirmation dialog.
+- Changes are detected from requests other than `GET` and `HEAD`, and from edits to the code. Data changed in any other way, such as by a background task, is not noticed. In that case, call `save()` on the object that `fastapi()` resolves to.
+- With `panel: false`, the confirmation only appears when `autosave` is on.
+- If the page is open in several tabs, the last save wins.
 
 ## Run something else
 

@@ -11,20 +11,30 @@ async function opfs() {
   catch { return null; }
 }
 const slot = (name) => encodeURIComponent(name).slice(-200);
-async function forget(dir, name) { for (const n of [slot(name) + ".json", slot(name)]) await dir.removeEntry(n).catch(() => {}); }
-async function keep(dir, name, stream, meta) {        // write the marker only after the data, so a partial file is never used
-  await forget(dir, name);
-  await stream.pipeTo(await (await dir.getFileHandle(slot(name), { create: true })).createWritable());
-  const file = await (await dir.getFileHandle(slot(name))).getFile();
-  const w = await (await dir.getFileHandle(slot(name) + ".json", { create: true })).createWritable();
-  await w.write(JSON.stringify({ ...meta, size: file.size }));
-  await w.close();
-  return file;
+// Each entry has a data file (".a" or ".b") and a ".json" that says which one is current.
+// New data goes to the other file and the .json is switched last, so an interrupted save leaves the previous one intact
+async function current(dir, name) {
+  try { return JSON.parse(await (await (await dir.getFileHandle(slot(name) + ".json")).getFile()).text()); }
+  catch { return null; }
+}
+async function forget(dir, name) { for (const end of [".json", ".a", ".b", ""]) await dir.removeEntry(slot(name) + end).catch(() => {}); }
+async function keep(dir, name, stream, meta) {
+  return navigator.locks.request("uksnap:" + name, async () => {
+    const old = (await current(dir, name))?.end, end = old === ".a" ? ".b" : ".a";
+    const data = await dir.getFileHandle(slot(name) + end, { create: true });
+    await stream.pipeTo(await data.createWritable());
+    const file = await data.getFile();
+    const w = await (await dir.getFileHandle(slot(name) + ".json", { create: true })).createWritable();
+    await w.write(JSON.stringify({ ...meta, end, size: file.size }));
+    await w.close();
+    for (const other of [".a", ".b", ""]) if (other !== end) await dir.removeEntry(slot(name) + other).catch(() => {});
+    return file;
+  });
 }
 async function kept(dir, name) {
   try {
-    const meta = JSON.parse(await (await (await dir.getFileHandle(slot(name) + ".json")).getFile()).text());
-    const file = await (await dir.getFileHandle(slot(name))).getFile();
+    const meta = await current(dir, name);
+    const file = await (await dir.getFileHandle(slot(name) + (meta.end ?? ""))).getFile();
     return file.size === meta.size ? { file, meta } : null;
   } catch { return null; }
 }
@@ -146,6 +156,8 @@ class Box {
     navigator.storage.persist?.();
     return true;
   }
+  /** Whether save() can work here (needs https or localhost, and an image that is not a local file) */
+  async savable() { return !!(this.stateKey && await opfs()); }
   /** Whether a saved state exists */
   async saved() { const dir = this.stateKey && await opfs(); return !!(dir && await kept(dir, this.stateKey)); }
   /** Delete the saved state */
