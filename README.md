@@ -21,6 +21,8 @@ The laptop is a low-end model with Intel HD Graphics 610. These times are measur
 ## Try it
 
 - [FastAPI memo pad](https://uniras.github.io/uksnap/examples/fastapi/)
+- [To-do list in Python only](https://uniras.github.io/uksnap/examples/micropython/): the frontend is MicroPython (PyScript), the backend is FastAPI
+- [Brick breaker](https://uniras.github.io/uksnap/examples/game/): a game in MicroPython, with achievements judged and recorded by FastAPI
 - [Minimal example](https://uniras.github.io/uksnap/examples/minimal/)
 - [Build an image](https://uniras.github.io/uksnap/build/)
 
@@ -52,7 +54,26 @@ console.log(await (await fetch("/api/hello")).json());
 - Only `fetch()` calls whose URL starts with `prefix` go to FastAPI inside Linux. To move to a real server, just delete `fastapi({...})`.
 - A developer panel appears at the bottom of the page. Edit the Python and press `Ctrl+Enter` to apply it. Pass `panel: false` to hide the panel.
 - You can add external files with `<script type="text/x-python" src="lib.py">`, or by dropping them onto the panel.
-- `window` receives a `uksnap:ready` event on startup and whenever the code is applied.
+- A `uksnap:ready` event is sent to `document` (and reaches `window`) on startup and whenever the code is applied.
+
+### Write the frontend in Python too
+
+[PyScript](https://pyscript.net/) can run the frontend on MicroPython, which starts almost instantly. Its `fetch` reaches FastAPI in the same way. Load uksnap before PyScript, so that `fetch` is ready when your code starts:
+
+```html
+<script type="module">
+import { fastapi } from "https://uniras.github.io/uksnap/fastapi.js";
+fastapi({ /* same as above */ });
+</script>
+<script type="module" src="https://pyscript.net/releases/2026.7.3/core.js"></script>
+
+<script type="mpy">
+from pyscript import document, fetch
+
+data = await (await fetch("/api/hello")).json()    # waits until FastAPI is ready
+document.body.append(data["hello"])
+</script>
+```
 
 ### Saving
 

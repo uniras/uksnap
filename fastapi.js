@@ -118,7 +118,7 @@ export function fastapi({ image, snapshot, prefix = "/", memory = 512, autosave 
       ui.status(`Running (applied in ${((performance.now() - t0) / 1000).toFixed(2)} s)`);
       applied = code;
       settled = true; ready.resolve();
-      dispatchEvent(new CustomEvent("uksnap:ready", { detail: app }));
+      document.dispatchEvent(new CustomEvent("uksnap:ready", { detail: app, bubbles: true }));
     } catch (e) { ui.status(e.message, true); settled = true; ready.reject(e); }
     finally { busy = false; ui.running(true); changed(); }
   }

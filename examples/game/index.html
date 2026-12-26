@@ -1,0 +1,405 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Brick breaker (Python on both sides)</title>
+
+<!-- Backend: judges the achievements and keeps the records (CPython + FastAPI, inside Linux) -->
+<script type="text/x-python" data-file="main.py">
+import sqlite3, time
+from fastapi import FastAPI
+from pydantic import BaseModel, Field
+
+app = FastAPI()
+
+# id, name, description, rule. In the rules, p is the game just played and t is the total of all games
+ACHIEVEMENTS = [
+    ("first",    "First steps",      "Finish a game",                                  lambda p, t: True),
+    ("chain",    "Chain reaction",   "Break 5 bricks without touching the paddle",     lambda p, t: p.best_combo >= 5),
+    ("rampage",  "Rampage",          "Break 12 bricks without touching the paddle",    lambda p, t: p.best_combo >= 12),
+    ("sweep",    "Clean sweep",      "Clear a level",                                  lambda p, t: p.level >= 2),
+    ("flawless", "Flawless",         "Clear a level without losing a ball",            lambda p, t: p.flawless >= 1),
+    ("score",    "Four digits",      "Score 1,000 points in one game",                 lambda p, t: p.score >= 1000),
+    ("bricks",   "Brick by brick",   "Break 300 bricks in total",                      lambda p, t: t["bricks"] >= 300),
+    ("regular",  "One more game",    "Play 10 games",                                  lambda p, t: t["games"] >= 10),
+]
+
+class Play(BaseModel):
+    score: int = Field(ge=0)
+    level: int = Field(ge=1)
+    bricks: int = Field(ge=0)
+    best_combo: int = Field(ge=0)
+    flawless: int = Field(ge=0)
+
+def db():
+    con = sqlite3.connect("/app/game.db")
+    con.row_factory = sqlite3.Row
+    con.executescript("""
+        create table if not exists play(id integer primary key, score int, level int, bricks int, at real);
+        create table if not exists unlocked(id text primary key, at real);
+    """)
+    return con
+
+def totals(con):
+    return dict(con.execute("select count(*) games, coalesce(sum(bricks), 0) bricks, coalesce(max(score), 0) best from play").fetchone())
+
+@app.post("/api/plays")
+def record(play: Play):
+    with db() as con:
+        now, best = time.time(), totals(con)["best"]
+        con.execute("insert into play(score, level, bricks, at) values(?, ?, ?, ?)", (play.score, play.level, play.bricks, now))
+        total, have = totals(con), {r["id"] for r in con.execute("select id from unlocked")}
+        new = [(id, name) for id, name, _, rule in ACHIEVEMENTS if id not in have and rule(play, total)]
+        con.executemany("insert into unlocked values(?, ?)", [(id, now) for id, _ in new])
+        return {"new_best": play.score > best, "unlocked": [name for _, name in new]}
+
+@app.get("/api/records")
+def records():
+    with db() as con:
+        at = {r["id"]: r["at"] for r in con.execute("select * from unlocked")}
+        return {
+            "total": totals(con),
+            "top": [dict(r) for r in con.execute("select score, level, at from play order by score desc, at limit 5")],
+            "achievements": [{"name": name, "about": about, "at": at.get(id)} for id, name, about, _ in ACHIEVEMENTS],
+        }
+</script>
+
+<!-- Load uksnap before PyScript, so that fetch() is ready when the game starts -->
+<script type="module">
+import { fastapi } from "../../fastapi.js";
+const app = fastapi({ image: "../../images/fastapi.erofs", snapshot: "../../images/fastapi.snap", prefix: "/api/" });
+// The game calls this after each game, when a short pause does no harm (auto-save could hit in the middle of play)
+window.saveState = async () => (await app).save();
+</script>
+<script type="module" src="https://pyscript.net/releases/2026.7.3/core.js"></script>
+
+<style>
+:root { color-scheme: light dark; --sub: light-dark(#5b6a69, #93a19f); --line: light-dark(#dbe2e0, #333d3e); --accent: light-dark(#a83f14, #f0936a); }
+* { box-sizing: border-box; }
+body { max-width: 66rem; margin: 1.5rem auto; padding: 0 1rem 5rem; font: 16px/1.6 "Segoe UI", "Hiragino Sans", "Yu Gothic UI", Meiryo, system-ui, sans-serif; background: light-dark(#fafbfa, #1c2223); color: light-dark(#1c2829, #dfe6e4); }
+h1 { font-size: 1.5rem; margin: 0 0 .6rem; } h2 { font-size: 1rem; margin: 1.4rem 0 .3rem; } h2:first-child { margin-top: 0; }
+main { display: grid; grid-template-columns: minmax(0, 1fr) 19rem; gap: 2rem; align-items: start; }
+@media (max-width: 52rem) { main { grid-template-columns: minmax(0, 1fr); } }
+#hud { display: flex; gap: 1.5rem; margin: 0 0 .5rem; font-variant-numeric: tabular-nums; } #hud b { font-weight: 600; }
+#stage { position: relative; max-width: calc((100vh - 13rem) * 1.5); min-width: min(100%, 18rem); }
+canvas { display: block; width: 100%; aspect-ratio: 3 / 2; border-radius: 8px; background: #142022; touch-action: none; }
+#cover { position: absolute; inset: 0; display: grid; place-content: center; justify-items: center; gap: .6rem; padding: 1rem; text-align: center; color: #e6eeec; background: #142022b8; border-radius: 8px; }
+#cover[hidden] { display: none; } #cover p { margin: 0; white-space: pre-line; } #headline { font-size: 1.6rem; font-weight: 600; }
+button { font: inherit; font-weight: 600; color: #fff; background: #a83f14; border: 0; border-radius: 6px; padding: .45rem 1.4rem; cursor: pointer; }
+button:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+#help, #saved { color: var(--sub); font-size: .9rem; margin: .5rem 0 0; }
+ul, ol { margin: 0; padding: 0; list-style: none; } li { padding: .4rem 0; border-bottom: 1px solid var(--line); }
+#achievements li { display: grid; grid-template-columns: 1.4rem 1fr auto; font-size: .92rem; } #achievements li:not(.got) { color: var(--sub); }
+#achievements .mark { color: var(--accent); } #achievements .name { font-weight: 600; } #achievements .about { grid-column: 2 / -1; font-size: .85rem; color: var(--sub); }
+time { font-size: .85rem; color: var(--sub); } #top li { display: flex; gap: .8rem; font-variant-numeric: tabular-nums; } #top b { min-width: 4rem; } #top time { margin-left: auto; }
+</style>
+</head>
+<body>
+<h1>Brick breaker</h1>
+<main>
+  <section>
+    <p id="hud"><span>Score <b id="score">0</b></span><span>Level <b id="level">1</b></span><span>Balls <b id="balls">3</b></span><span>Combo <b id="combo">0</b></span></p>
+    <div id="stage">
+      <canvas id="screen" aria-label="Brick breaker playing field"></canvas>
+      <div id="cover"><p id="headline">Loading</p><p id="detail" role="status"></p><button id="go" hidden>Play</button></div>
+    </div>
+    <p id="help">Move with the mouse, a finger or the arrow keys. Click or press Space to launch, P to pause.</p>
+  </section>
+  <section>
+    <h2>Achievements <span id="progress"></span></h2>
+    <ul id="achievements"><li>Starting the server</li></ul>
+    <h2>Best games</h2>
+    <ol id="top"></ol>
+    <p id="saved"></p>
+  </section>
+</main>
+
+<!-- The game itself: MicroPython (PyScript) -->
+<script type="mpy">
+import json, math, random
+from pyscript import document, fetch, when, window
+
+W, H = 600, 400
+COLS, BRICK_W, BRICK_H, TOP = 10, 60, 20, 40
+RADIUS, PADDLE_W, PADDLE_H, PADDLE_Y = 6, 90, 10, 372
+COLORS = ["#d9643a", "#e39a45", "#d8c25a", "#7fb685", "#4f9da6", "#6f86c9", "#a679b8"]
+LEVELS = [
+    ["##########"] * 4,
+    ["#.#.#.#.#.", ".#.#.#.#.#"] * 3,
+    ["....##....", "...####...", "..######..", ".########.", "##########"],
+    ["##########", "#........#", "#.######.#", "#.######.#", "#........#", "##########"],
+    ["##########"] * 7,
+]
+
+def find(id):
+    return document.getElementById(id)
+
+canvas = find("screen")
+scale = min(2, max(1, window.devicePixelRatio))
+canvas.width, canvas.height = int(W * scale), int(H * scale)
+screen = canvas.getContext("2d")
+screen.scale(scale, scale)
+calm = window.matchMedia("(prefers-reduced-motion: reduce)").matches
+
+class Game:
+    def __init__(self):
+        self.mode = "title"            # title, ready (ball on the paddle), play, pause, over
+        self.keys = set()
+        self.last = 0
+        self.reset()
+
+    def reset(self):
+        self.score = self.broken = self.combo = self.best_combo = self.flawless = 0
+        self.level, self.balls, self.x = 1, 3, W / 2
+        self.sparks = []
+        self.build()
+
+    def build(self):
+        plan = LEVELS[(self.level - 1) % len(LEVELS)]
+        self.bricks = [[c == "#" for c in line] for line in plan]
+        self.left = sum(sum(line) for line in self.bricks)
+        self.speed = min(290 + 30 * self.level, 500)
+        self.lost_here = False
+        self.catch()
+
+    def catch(self):
+        self.combo = 0
+        self.bx, self.by, self.vx, self.vy = self.x, PADDLE_Y - RADIUS, 0, 0
+
+    def launch(self):
+        self.aim(random.uniform(-0.4, 0.4))
+        self.mode = "play"
+
+    def aim(self, angle):
+        self.vx, self.vy = self.speed * math.sin(angle), -self.speed * math.cos(angle)
+
+    def hit(self, x, y):
+        """Break the brick at this point, if there is one"""
+        row, col = int((y - TOP) // BRICK_H), int(x // BRICK_W)
+        if not (0 <= row < len(self.bricks) and 0 <= col < COLS and self.bricks[row][col]):
+            return False
+        self.bricks[row][col] = False
+        self.left -= 1
+        self.broken += 1
+        self.combo += 1
+        self.best_combo = max(self.best_combo, self.combo)
+        self.score += 10 * self.combo
+        if not calm:
+            self.sparks.append([col * BRICK_W, TOP + row * BRICK_H, row, 1.0])
+        return True
+
+    def move(self, dt):
+        self.bx += self.vx * dt
+        side = RADIUS if self.vx > 0 else -RADIUS
+        if not RADIUS <= self.bx <= W - RADIUS:
+            self.bx = min(max(self.bx, RADIUS), W - RADIUS)
+            self.vx = -self.vx
+        elif self.hit(self.bx + side, self.by):
+            self.vx = -self.vx
+        self.by += self.vy * dt
+        side = RADIUS if self.vy > 0 else -RADIUS
+        if self.by < RADIUS:
+            self.by, self.vy = RADIUS, -self.vy
+        elif self.hit(self.bx, self.by + side):
+            self.vy = -self.vy
+        elif self.vy > 0 and PADDLE_Y <= self.by + RADIUS <= PADDLE_Y + PADDLE_H + RADIUS:
+            offset = (self.bx - self.x) / (PADDLE_W / 2 + RADIUS)
+            if abs(offset) <= 1:       # the further from the center, the steeper the angle
+                self.by = PADDLE_Y - RADIUS
+                self.aim(offset * 1.05)
+                self.combo = 0
+
+    def update(self, dt):
+        step = ("ArrowRight" in self.keys) - ("ArrowLeft" in self.keys)
+        self.steer(self.x + step * 520 * dt)
+        for spark in self.sparks:
+            spark[3] -= dt * 4
+        self.sparks = [s for s in self.sparks if s[3] > 0]
+        if self.mode != "play":
+            return
+        for _ in range(3):             # small steps, so that the ball never jumps over a brick
+            self.move(dt / 3)
+        if not self.left:
+            self.score += 100 * self.level
+            self.flawless += not self.lost_here
+            self.level += 1
+            self.build()
+            self.mode = "ready"
+        elif self.by > H + 20:
+            self.balls -= 1
+            self.lost_here = True
+            self.catch()
+            self.mode = "ready" if self.balls else "over"
+
+    def steer(self, x):
+        self.x = min(max(x, PADDLE_W / 2), W - PADDLE_W / 2)
+        if self.mode == "ready":
+            self.bx = self.x
+
+    def draw(self):
+        screen.clearRect(0, 0, W, H)
+        for r, line in enumerate(self.bricks):
+            screen.fillStyle = COLORS[r % len(COLORS)]
+            for c, there in enumerate(line):
+                if there:
+                    screen.fillRect(c * BRICK_W + 1, TOP + r * BRICK_H + 1, BRICK_W - 2, BRICK_H - 2)
+        for x, y, r, life in self.sparks:
+            screen.globalAlpha = life
+            screen.fillStyle = COLORS[r % len(COLORS)]
+            screen.fillRect(x + 30 * (1 - life), y + 10 * (1 - life), BRICK_W * life, BRICK_H * life)
+            screen.globalAlpha = 1
+        screen.fillStyle = "#e6eeec"
+        screen.fillRect(self.x - PADDLE_W / 2, PADDLE_Y, PADDLE_W, PADDLE_H)
+        if self.balls:
+            screen.beginPath()
+            screen.arc(self.bx, self.by, RADIUS, 0, 6.2832)
+            screen.fill()
+
+game = Game()
+shown = {}
+
+def put(id, value):
+    """Update the text only when it has changed"""
+    if shown.get(id) != value:
+        shown[id] = value
+        find(id).textContent = str(value)
+
+def cover(headline, detail="", button=None):
+    find("cover").hidden = False
+    put("headline", headline)
+    put("detail", detail)
+    find("go").hidden = button is None
+    if button:
+        put("go", button)
+        find("go").focus({"preventScroll": True})
+
+def frame(now):
+    dt = min((now - game.last) / 1000, 0.034)      # after a hiccup, slow down instead of jumping ahead
+    game.last = now
+    if game.mode in ("ready", "play"):
+        game.update(dt)
+        put("score", game.score)
+        put("level", game.level)
+        put("balls", game.balls)
+        put("combo", game.combo)
+        game.draw()
+        if game.mode == "over":
+            finish()
+    window.requestAnimationFrame(frame)
+
+# --- Input ---
+def press():
+    if game.mode in ("title", "over"):
+        game.reset()
+        game.mode = "ready"
+        find("cover").hidden = True
+    elif game.mode == "pause":
+        game.mode = game.before
+        find("cover").hidden = True
+    elif game.mode == "ready":
+        game.launch()
+
+def pause():
+    if game.mode in ("ready", "play"):
+        game.before, game.mode = game.mode, "pause"
+        game.keys.clear()
+        cover("Paused", "", "Resume")
+
+@when("click", "#go")
+def go(event):
+    press()
+
+@when("pointermove", document)
+def pointer(event):
+    if game.mode in ("ready", "play"):
+        box = canvas.getBoundingClientRect()
+        game.steer((event.clientX - box.left) * W / box.width)
+
+@when("pointerdown", "#screen")
+def tap(event):
+    pointer(event)
+    if game.mode == "ready":
+        game.launch()
+
+@when("keydown", document)
+def key_down(event):
+    if event.target.tagName == "UKSNAP-PANEL" or event.ctrlKey or event.metaKey or event.altKey:
+        return                         # typing in the developer panel
+    if event.key in ("ArrowLeft", "ArrowRight"):
+        event.preventDefault()
+        game.keys.add(event.key)
+    elif event.key == " " and event.target.tagName != "BUTTON":
+        event.preventDefault()
+        if not event.repeat:
+            press()
+    elif event.key in ("p", "P", "Escape"):
+        pause()
+
+@when("keyup", document)
+def key_up(event):
+    game.keys.discard(event.key)
+
+@when("blur", document.defaultView)      # "window" fails here in MicroPython once another element has a listener
+def leave(event):
+    pause()
+
+# --- Records (kept by FastAPI) ---
+def el(tag, text="", name=""):
+    e = document.createElement(tag)
+    e.textContent, e.className = text, name
+    return e
+
+def date(at):
+    return el("time", window.Date.new(at * 1000).toLocaleDateString())
+
+async def show_records():
+    data = await (await fetch("/api/records")).json()
+    rows = []
+    for a in data["achievements"]:
+        li = el("li", "", "got" if a["at"] else "")
+        li.append(el("span", "\u2605" if a["at"] else "\u2606", "mark"), el("span", a["name"], "name"), date(a["at"]) if a["at"] else el("span"), el("span", a["about"], "about"))
+        rows.append(li)
+    find("achievements").replaceChildren(*rows)
+    find("progress").textContent = "{} / {}".format(sum(bool(a["at"]) for a in data["achievements"]), len(rows))
+    rows = []
+    for play in data["top"]:
+        li = el("li")
+        li.append(el("b", str(play["score"])), el("span", "Level {}".format(play["level"])), date(play["at"]))
+        rows.append(li)
+    find("top").replaceChildren(*(rows or [el("li", "No games yet")]))
+
+def finish():
+    cover("Game over", f"{game.score} points", "Play again")
+    window.setTimeout(send, 0, json.dumps({"score": game.score, "level": game.level, "bricks": game.broken, "best_combo": game.best_combo, "flawless": game.flawless}))
+
+async def send(body):
+    try:
+        r = await fetch("/api/plays", method="POST", headers={"content-type": "application/json"}, body=body)
+        if not r.ok:
+            raise RuntimeError(f"HTTP {r.status}")
+        result = await r.json()
+        lines = [find("detail").textContent]
+        if result["new_best"]:
+            lines.append("New best score!")
+        lines += ["\u2605 " + name for name in result["unlocked"]]
+        if game.mode == "over":
+            put("detail", "\n".join(lines))
+        await show_records()
+        find("saved").textContent = "Saving"
+        ok = await window.saveState()
+        find("saved").textContent = "Saved in this browser" if ok else "Records cannot be saved when the page is opened this way"
+    except Exception as e:
+        find("saved").textContent = f"Could not record the game: {e}"
+
+@when("uksnap:ready", document)        # whenever the backend code is applied
+async def ready(event):
+    await show_records()
+
+game.draw()
+cover("Brick breaker", "Three balls. Break them all.", "Play")
+window.requestAnimationFrame(frame)
+await show_records()                   # fetch() waits until FastAPI is ready; the game is already playable
+</script>
+</body>
+</html>

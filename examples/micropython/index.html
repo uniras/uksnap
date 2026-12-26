@@ -1,0 +1,148 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>To-do list (Python on both sides)</title>
+
+<!-- Backend: CPython + FastAPI, inside Linux -->
+<script type="text/x-python" data-file="main.py">
+import sqlite3
+from fastapi import FastAPI, HTTPException
+from pydantic import BaseModel, Field
+
+app = FastAPI()
+
+def db():
+    con = sqlite3.connect("/app/todo.db")
+    con.row_factory = sqlite3.Row
+    con.execute("create table if not exists todo(id integer primary key, title text, done integer default 0)")
+    return con
+
+class NewTodo(BaseModel):
+    title: str = Field(min_length=1, max_length=100)
+
+class Change(BaseModel):
+    done: bool
+
+@app.get("/api/todos")
+def list_todos():
+    with db() as con:
+        return [dict(r) for r in con.execute("select * from todo order by done, id")]
+
+@app.post("/api/todos", status_code=201)
+def add_todo(todo: NewTodo):
+    with db() as con:
+        con.execute("insert into todo(title) values(?)", (todo.title,))
+
+@app.patch("/api/todos/{todo_id}")
+def change_todo(todo_id: int, change: Change):
+    with db() as con:
+        if not con.execute("update todo set done = ? where id = ?", (change.done, todo_id)).rowcount:
+            raise HTTPException(404, "No such to-do")
+
+@app.delete("/api/todos/{todo_id}")
+def delete_todo(todo_id: int):
+    with db() as con:
+        con.execute("delete from todo where id = ?", (todo_id,))
+</script>
+
+<!-- Load uksnap before PyScript, so that fetch() is ready when the frontend starts -->
+<script type="module">
+import { fastapi } from "../../fastapi.js";
+fastapi({ image: "../../images/fastapi.erofs", snapshot: "../../images/fastapi.snap", prefix: "/api/", autosave: true });
+</script>
+<script type="module" src="https://pyscript.net/releases/2026.7.3/core.js"></script>
+
+<style>
+:root { color-scheme: light dark; }
+body { max-width: 34rem; margin: 2.5rem auto; padding: 0 1rem 5rem; font: 16px/1.7 "Segoe UI", "Hiragino Sans", "Yu Gothic UI", Meiryo, system-ui, sans-serif; background: light-dark(#fafbfa, #1c2223); color: light-dark(#1c2829, #dfe6e4); }
+form { display: flex; gap: .5rem; }
+input, button { font: inherit; color: inherit; background: none; border: 1px solid light-dark(#b9c4c2, #45504f); border-radius: 6px; padding: .3rem .7rem; }
+#title { flex: 1; min-width: 0; } button { cursor: pointer; }
+ul { list-style: none; padding: 0; } li { display: flex; align-items: center; gap: .5rem; padding: .45rem 0; border-bottom: 1px solid light-dark(#dbe2e0, #333d3e); }
+label { flex: 1; min-width: 0; display: flex; align-items: baseline; gap: .6rem; overflow-wrap: anywhere; cursor: pointer; }
+input[type=checkbox] { accent-color: light-dark(#a83f14, #f0936a); }
+.done { text-decoration: line-through; color: light-dark(#5b6a69, #93a19f); }
+#count { color: light-dark(#5b6a69, #93a19f); margin: 1rem 0 0; }
+#msg { color: light-dark(#a3202c, #ff9a9a); min-height: 1.7em; margin: .3rem 0; }
+</style>
+</head>
+<body>
+<h1>To-do list</h1>
+<form id="form"><input id="title" aria-label="To-do" placeholder="What needs doing?" autocomplete="off"><button>Add</button></form>
+<p id="msg" role="alert"></p>
+<ul id="todos"></ul>
+<p id="count">Starting</p>
+
+<!-- Frontend: MicroPython (PyScript) -->
+<script type="mpy">
+import json
+from pyscript import document, fetch, when
+
+def el(tag, text="", **props):
+    e = document.createElement(tag)
+    e.textContent = text
+    for name, value in props.items():
+        setattr(e, name, value)
+    return e
+
+async def api(method, path="", data=None):
+    options = {"method": method}
+    if data is not None:
+        options["headers"] = {"content-type": "application/json"}
+        options["body"] = json.dumps(data)
+    r = await fetch("/api/todos" + path, **options)
+    if not r.ok:
+        detail = json.loads(await r.text()).get("detail", "Error")
+        raise RuntimeError(detail if isinstance(detail, str) else detail[0]["msg"])
+    return await r.json()
+
+def row(todo):
+    path = "/{}".format(todo["id"])
+
+    async def toggle(event):
+        await change("PATCH", path, {"done": event.target.checked})
+
+    async def delete(event):
+        await change("DELETE", path)
+
+    box = el("input", type="checkbox", checked=bool(todo["done"]), onchange=toggle)
+    label = el("label")
+    label.append(box, el("span", todo["title"], className="done" if todo["done"] else ""))
+    li = el("li")
+    li.append(label, el("button", "Delete", onclick=delete))
+    return li
+
+async def show():
+    todos = await api("GET")
+    document.querySelector("#todos").replaceChildren(*[row(t) for t in todos])
+    left = sum(not t["done"] for t in todos)
+    document.querySelector("#count").textContent = f"{left} left, {len(todos) - left} done" if todos else "Nothing to do"
+
+async def change(method, path="", data=None):
+    message = document.querySelector("#msg")
+    try:
+        await api(method, path, data)
+        message.textContent = ""
+        return True
+    except RuntimeError as e:
+        message.textContent = str(e)
+    finally:
+        await show()
+
+@when("submit", "#form")
+async def add(event):
+    event.preventDefault()
+    title = document.querySelector("#title")
+    if await change("POST", data={"title": title.value}):
+        title.value = ""
+
+@when("uksnap:ready", document)      # whenever the backend code is applied
+async def ready(event):
+    await show()
+
+await show()                         # fetch() waits until FastAPI is ready
+</script>
+</body>
+</html>
