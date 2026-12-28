@@ -4,7 +4,7 @@
 
 [unkernel](https://github.com/pithings/unkernel) runs real Linux inside a browser tab. But every time you start something heavy on it, such as FastAPI, you have to wait. uksnap saves the whole memory of a Linux that has finished starting up, and resumes from there the next time.
 
-Python, TypeScript or PHP written in your HTML runs on real FastAPI, Hono or PHP, and code changes apply in about a second or less. There is no server and nothing to install.
+Python, TypeScript or PHP written in your HTML runs on real FastAPI, Hono or PHP, and code changes apply in about a second or less. You can edit the frontend in the same place. There is no server and nothing to install.
 
 ## How fast is it?
 
@@ -63,6 +63,15 @@ console.log(await (await fetch("/api/hello")).json());
 - TypeScript is run by removing the types, so `enum` and other syntax that needs compiling does not work.
 - `fastapi({...})` from `fastapi.js` is the same as `serve({ runtime: "python", ... })`.
 
+### Edit the page too
+
+The "Page" tab in the panel holds the rest of the HTML: the markup, the CSS and the scripts, whatever they are written in (JavaScript, MicroPython, htmx attributes). Applying it rebuilds only the page. Linux keeps running, so the data stays as it is.
+
+- "Save state" and auto-save keep your edits to the page as well, and "Save HTML" writes them into the file together with the backend.
+- An edited page runs in an iframe that covers the original one, so it always starts clean, without old timers or event listeners. JavaScript errors in it appear in the log.
+- Only what is written in the HTML can be edited. For a file loaded with `<script src="app.js">`, move the code into the page.
+- If you change the options of `serve({...})`, only `prefix` takes effect when you apply. For the others, use "Save HTML" and open the new file.
+
 ### Commands
 
 The line under the log runs shell commands in `/app`, such as `python manage.py startapp blog`. Text files that a command creates or changes appear in the panel, so you can edit them and keep them with "Save HTML".
@@ -104,11 +113,11 @@ document.body.append(data["hello"])
 
 ### Saving
 
-"Save state" in the panel saves the running Linux in the browser, including SQLite data, cookies and the code you applied. The page continues from there next time. If the code in the HTML has changed since then, the HTML wins and only the data is kept.
+"Save state" in the panel saves the running Linux in the browser, including SQLite data, cookies and the code you applied, along with your edits to the page. Everything continues from there next time. If the code in the HTML has changed since then, the HTML wins and only the data is kept. This is checked separately for the backend and the page.
 
-- **Auto-save** can be switched on in the panel, and the choice is remembered for each page. Pass `autosave: true` to turn it on by default. It saves a few seconds after the last change. Each save writes the whole memory (about 100 MB for the Python image), so it is off by default.
+- **Auto-save** can be switched on in the panel, and the choice is remembered for each page. Pass `autosave: true` to turn it on by default. It saves a few seconds after the last change. Each save writes the whole memory (about 100 MB for the Python image), so it is off by default. When only the page has changed, just the page is saved, which is instant.
 - **Leaving with unsaved changes** shows the browser's confirmation dialog.
-- Changes are detected from requests other than `GET` and `HEAD`, new cookies, commands, and edits to the code. Data changed in any other way, such as by a background task, is not noticed. In that case, call `save()` on the object that `serve()` resolves to.
+- Changes are detected from requests other than `GET` and `HEAD`, new cookies, commands, and edits to the code or the page. Data changed in any other way, such as by a background task, is not noticed. In that case, call `save()` on the object that `serve()` resolves to.
 - With `panel: false`, the confirmation only appears when `autosave` is on.
 - If the page is open in several tabs, the last save wins.
 
