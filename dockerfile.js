@@ -156,9 +156,9 @@ export async function toErofs(vm, { wasm, id, write, progress = () => {} }) {
     try { return fn(p, b.length); } finally { if (p) x.wasm_free(p, b.length); }
   };
   check(give(enc.encode("kwroot"), (p, n) => x.erofs_init(PART, 1, p, n, 0, 0)));
-  // Leave out virtual file systems and what unkernel overlays at boot
+  // Leave out virtual file systems and what unkernel overlays at boot. The "./" keeps deeper directories of the same name, such as src/sys
   const skip = ["proc", "sys", "dev", "run", "tmp", "usr/lib/kw", "usr/bin/kwbox", "usr/lib/kw-image"];
-  const p = await vm.spawn("tar", ["-c", "-C", "/", ...skip.flatMap((s) => ["--exclude", s, "--exclude", "./" + s]), "."], { pty: false, user: "root" });
+  const p = await vm.spawn("tar", ["-c", "-C", "/", ...skip.flatMap((s) => ["--exclude", "./" + s]), "."], { pty: false, user: "root" });
   p.stdin.close();
   let err = "", got = 0;
   const errs = (async () => { for await (const t of p.stderr.pipeThrough(new TextDecoderStream())) err += t; })();
