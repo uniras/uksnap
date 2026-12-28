@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Bookmarks (Hono in the browser)</title>
+
+<!-- Backend: Node.js + Hono, in TypeScript, inside Linux -->
+<script type="text/typescript" data-file="main.ts">
+import { Hono } from "hono";
+import { z } from "zod";
+import { DatabaseSync } from "node:sqlite";
+
+const db = new DatabaseSync("/app/bookmarks.db");
+db.exec("create table if not exists bookmark(id integer primary key, url text, title text)");
+
+const Bookmark = z.object({
+  url: z.url({ protocol: /^https?$/, error: "Enter a URL that starts with http:// or https://" }),
+  title: z.string().trim().min(1, "Enter a title").max(80),
+});
+
+const app = new Hono().basePath("/api");
+
+app.get("/bookmarks", (c) => c.json(db.prepare("select * from bookmark order by id desc").all()));
+
+app.post("/bookmarks", async (c) => {
+  const input = Bookmark.safeParse(await c.req.json());
+  if (!input.success) return c.json({ error: input.error.issues[0].message }, 422);
+  const { url, title } = input.data;
+  db.prepare("insert into bookmark(url, title) values(?, ?)").run(url, title);
+  return c.body(null, 201);
+});
+
+app.delete("/bookmarks/:id", (c) => {
+  db.prepare("delete from bookmark where id = ?").run(Number(c.req.param("id")));
+  return c.body(null, 204);
+});
+
+export default app;
+</script>
+
+<!-- This is all it takes to run the TypeScript above -->
+<script type="module">
+import { serve } from "../../serve.js";
+serve({ runtime: "node", prefix: "/api/" });
+</script>
+
+<style>
+:root { color-scheme: light dark; }
+body { max-width: 38rem; margin: 2.5rem auto; padding: 0 1rem 5rem; font: 16px/1.7 "Segoe UI", "Hiragino Sans", "Yu Gothic UI", Meiryo, system-ui, sans-serif; background: light-dark(#fafbfa, #1c2223); color: light-dark(#1c2829, #dfe6e4); }
+form { display: flex; flex-wrap: wrap; gap: .5rem; }
+input, button { font: inherit; color: inherit; background: none; border: 1px solid light-dark(#b9c4c2, #45504f); border-radius: 6px; padding: .3rem .7rem; }
+input { flex: 1 1 12rem; min-width: 0; } button { cursor: pointer; }
+ul { list-style: none; padding: 0; } li { display: flex; align-items: baseline; gap: 1rem; padding: .5rem 0; border-bottom: 1px solid light-dark(#dbe2e0, #333d3e); }
+li a { flex: 1; min-width: 0; overflow-wrap: anywhere; color: light-dark(#a83f14, #f0936a); }
+#msg { color: light-dark(#a3202c, #ff9a9a); min-height: 1.7em; margin: .3rem 0; }
+</style>
+</head>
+<body>
+<h1>Bookmarks</h1>
+<form id="form"><input id="title" aria-label="Title" placeholder="Title"><input id="url" aria-label="URL" placeholder="https://"><button>Add</button></form>
+<p id="msg" role="alert"></p>
+<ul id="list"></ul>
+
+<!-- Frontend: plain fetch only -->
+<script type="module">
+const $ = (id) => document.getElementById(id);
+async function api(method, path = "", body) {
+  const r = await fetch("/api/bookmarks" + path, { method, body: body && JSON.stringify(body), headers: body && { "content-type": "application/json" } });
+  if (!r.ok) throw new Error((await r.json()).error);
+  return r;
+}
+async function show() {
+  const list = await (await api("GET")).json();
+  $("list").replaceChildren(...list.map(({ id, url, title }) => {
+    const li = document.createElement("li"), a = document.createElement("a"), b = document.createElement("button");
+    a.href = url; a.textContent = title; a.target = "_blank"; a.rel = "noopener";
+    b.textContent = "Delete"; b.onclick = async () => { await api("DELETE", "/" + id); show(); };
+    li.append(a, b);
+    return li;
+  }));
+}
+$("form").onsubmit = async (e) => {
+  e.preventDefault();
+  $("msg").textContent = "";
+  try {
+    await api("POST", "", { title: $("title").value, url: $("url").value });
+    $("form").reset();
+    await show();
+  } catch (error) { $("msg").textContent = error.message; }
+};
+document.addEventListener("uksnap:ready", show);    // on startup, and whenever the code is applied
+</script>
+</body>
+</html>

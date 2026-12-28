@@ -19,7 +19,7 @@ They only work as a pair. Build both again whenever you change either source.
 | `COPY` from your files | no (heredoc only) | yes | yes |
 | Multi-stage builds | no | no | yes |
 | Base images | those served by unoci.dev | any registry (`linux/arm64`) | any registry (`linux/arm64`) |
-| Time for the FastAPI image\* | about 3 minutes | about 3 minutes | about 1 minute |
+| Time for the Python image\* | about 3 minutes | about 3 minutes | about 1 minute |
 
 \* On our development machine. `RUN` is executed on emulated ARM64 in the first two, so a slow computer needs longer.
 
@@ -133,17 +133,19 @@ You get `images/hono.erofs`, `images/hono.snap`, and `images/hono.packages.md`, 
 - If there is an `images/<name>/test.sh`, it runs inside Linux resumed from the `.snap`, and the command fails if the script does.
 - Downloaded base images are kept in `.cache/`. You can delete that folder at any time. A base image is not updated until you do.
 
-### Add packages to the FastAPI image
+### Add packages to an image published with uksnap
 
-Edit the `pip install` line in `images/fastapi/Dockerfile`, then run:
+Edit the `pip install` line in `images/python/Dockerfile`, or the `npm install` line in `images/node/Dockerfile`, then run:
 
 ```sh
-node tools/build.mjs images/fastapi
+node tools/build.mjs images/python
 ```
+
+Pass the new files to `serve()`: `serve({ runtime: "python", image: "images/python.erofs", snapshot: "images/python.snap" })`.
 
 ## Using the files
 
-Pass both files to `boot()` or `fastapi()`:
+Pass both files to `serve()` or `boot()`:
 
 ```js
 import { boot } from "https://uniras.github.io/uksnap/uksnap.js";
@@ -159,7 +161,7 @@ console.log(await r.json());
 npx http-server -c-1 -p 8080
 ```
 
-Python's `http.server` does not support them, so it cannot be used. With `fastapi()`, you can also open the HTML file directly and choose the two files in the panel.
+Python's `http.server` does not support them, so it cannot be used. With `serve()`, you can also open the HTML file directly and choose the two files in the panel.
 
 **On the web**, the easiest way is to push `images/<name>/` to GitHub and let Actions build the files. They are often too large to upload to GitHub by hand. On another host, make sure it supports Range requests, and allows CORS if the page is on a different site.
 

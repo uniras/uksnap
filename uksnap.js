@@ -1,6 +1,6 @@
 // uksnap: start unkernel (Linux in WASM) from an already-booted state
 // MIT License
-import { createKernel, checkSupport, BaseDisk, DistroDisk, encodeSnapshot, decodeSnapshot } from "https://cdn.jsdelivr.net/npm/unkernel@0.3.0-261211-8c60aa6/dist/web.mjs";
+import { createKernel, checkSupport, BaseDisk, DistroDisk, encodeSnapshot, decodeSnapshot, fetchOver } from "https://cdn.jsdelivr.net/npm/unkernel@0.3.0-261211-8c60aa6/dist/web.mjs";
 
 export const nativeFetch = globalThis.fetch.bind(globalThis);
 const MB = 1048576;
@@ -246,11 +246,114 @@ export async function boot({ image, snapshot, memory = 512, start, stateKey = "s
   return box;
 }
 
-/** Send fetch() calls whose URL starts with the prefix to a server inside the guest */
+/**
+ * Send fetch() calls whose URL starts with the prefix to a server inside the guest.
+ * Unless the prefix is "/", this also covers Request and URL objects
+ */
 export function routeFetch(prefix, handler) {
   const next = globalThis.fetch;
-  globalThis.fetch = (input, init) =>
-    typeof input === "string" && input.startsWith(prefix) && !input.startsWith("//") ? handler(input, init) : next.call(globalThis, input, init);
+  globalThis.fetch = (input, init) => {
+    if (typeof input === "string") return input.startsWith(prefix) && !input.startsWith("//") ? handler(input, init) : next.call(globalThis, input, init);
+    const url = new URL(input?.url ?? input, document.baseURI), here = new URL(document.baseURI);
+    if (prefix === "/" || url.protocol !== here.protocol || url.host !== here.host || !url.pathname.startsWith(prefix)) return next.call(globalThis, input, init);
+    return (async () => {
+      if (!(input instanceof Request)) return handler(url.pathname + url.search, init);
+      const r = new Request(input, init), body = /^(GET|HEAD)$/.test(r.method) ? undefined : await r.arrayBuffer();
+      return handler(url.pathname + url.search, { method: r.method, headers: r.headers, body, redirect: r.redirect, credentials: r.credentials, signal: r.signal });
+    })();
+  };
+}
+
+/**
+ * Talks to one server in the guest the way a browser does: keeps cookies and follows redirects.
+ * (box.fetch() does neither, and the browser hides Set-Cookie from scripts, so cookies are read from the connection itself)
+ */
+export class Client {
+  #box; #port; #jar = new Map();
+  /** Called when a cookie has changed */
+  onchange = () => {};
+  constructor(box, port) { this.#box = box; this.#port = port; }
+  /** The cookies as plain data, to keep them somewhere */
+  get cookies() { return [...this.#jar.values()]; }
+  set cookies(list) { this.#jar = new Map(list.map((c) => [c.name + ";" + c.path, c])); }
+
+  #header(path) {
+    const now = Date.now(), list = this.cookies.filter((c) => (c.expires === null || c.expires > now) && (path === c.path || path.startsWith(c.path.endsWith("/") ? c.path : c.path + "/")));
+    return list.sort((a, b) => b.path.length - a.path.length).map((c) => `${c.name}=${c.value}`).join("; ");
+  }
+  #store(line, path) {
+    const [pair, ...rest] = line.split(";"), eq = pair.indexOf("=");
+    if (eq < 1) return;
+    const c = { name: pair.slice(0, eq).trim(), value: pair.slice(eq + 1).trim(), path: path.slice(0, path.lastIndexOf("/")) || "/", expires: null };
+    let age = null;
+    for (const a of rest) {
+      const [k, v = ""] = a.split(/=(.*)/s).map((x) => x.trim());
+      if (/^path$/i.test(k) && v.startsWith("/")) c.path = v;
+      else if (/^max-age$/i.test(k) && /^-?\d+$/.test(v)) age = Date.now() + v * 1000;
+      else if (/^expires$/i.test(k)) c.expires = Date.parse(v) || null;
+    }
+    c.expires = age ?? c.expires;
+    const key = c.name + ";" + c.path, old = this.#jar.get(key);
+    if (c.expires !== null && c.expires <= Date.now()) { if (this.#jar.delete(key)) this.onchange(); }
+    else { this.#jar.set(key, c); if (old?.value !== c.value) this.onchange(); }
+  }
+  // A connection that adds Cookie to the request and picks up Set-Cookie from the response
+  async #connect(port, options, path) {
+    const { readable, writable } = await this.#box.vm.connect(port, options), writer = writable.getWriter();
+    const cookie = this.#header(path);
+    let first = !!cookie, head = "";
+    return {
+      writable: new WritableStream({
+        write: async (chunk) => {
+          if (first) {
+            first = false;
+            const at = chunk.indexOf(10) + 1, extra = new TextEncoder().encode(`Cookie: ${cookie}\r\n`);    // right after the request line
+            const out = new Uint8Array(chunk.length + extra.length);
+            out.set(chunk.subarray(0, at)); out.set(extra, at); out.set(chunk.subarray(at), at + extra.length);
+            chunk = out;
+          }
+          await writer.write(chunk);
+        },
+        close: () => writer.close(), abort: (e) => writer.abort(e),
+      }),
+      readable: readable.pipeThrough(new TransformStream({
+        transform: (chunk, out) => {
+          if (head !== null) {
+            for (const b of chunk) { head += String.fromCharCode(b); if (b === 10 && head.endsWith("\r\n\r\n")) break; }
+            if (head.endsWith("\r\n\r\n") || head.length > 65536) {
+              const bytes = Uint8Array.from(head, (c) => c.charCodeAt(0));
+              for (const m of new TextDecoder().decode(bytes).matchAll(/^set-cookie:([^\r\n]*)/gim)) this.#store(m[1], path);
+              head = null;
+            }
+          }
+          out.enqueue(chunk);
+        },
+      })),
+    };
+  }
+
+  async fetch(path, init = {}) {
+    const origin = `http://localhost:${this.#port}`, finish = (r, url, redirected) => Object.defineProperties(r, { url: { value: url }, redirected: { value: redirected } });
+    // What the page sees as the URL of the response
+    const visible = (u) => (location.protocol.startsWith("http") ? location.origin : origin) + u.pathname + u.search;
+    let url = new URL(path, origin);
+    init = { ...init, headers: new Headers(init.headers) };
+    for (let hops = 0; ; hops++) {
+      const { pathname } = url;
+      const r = await fetchOver(init.credentials === "omit" ? (p, o) => this.#box.vm.connect(p, o) : (p, o) => this.#connect(p, o, pathname), url.href, init);
+      const to = [301, 302, 303, 307, 308].includes(r.status) && r.headers.get("location");
+      if (!to || init.redirect === "manual") return finish(r, visible(url), hops > 0);
+      if (init.redirect === "error" || hops >= 20) throw new TypeError(hops >= 20 ? "Too many redirects" : "Unexpected redirect");
+      await r.body?.cancel();
+      if (r.status === 303 ? !/^(GET|HEAD)$/i.test(init.method ?? "GET") : r.status < 303 && /^POST$/i.test(init.method ?? "GET")) {
+        init.method = "GET"; delete init.body;
+        for (const h of ["content-type", "content-length", "content-encoding", "content-language", "content-location"]) init.headers.delete(h);
+      }
+      const next = new URL(to, url);
+      if (!/^(localhost|127\.0\.0\.1)$/.test(next.hostname) || (next.port && next.port !== String(this.#port))) return nativeFetch(next, init);    // leaves the guest
+      url = new URL(next.pathname + next.search, origin);
+    }
+  }
 }
 export function download(blob, name) {
   const a = document.createElement("a");

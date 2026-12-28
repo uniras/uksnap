@@ -28,6 +28,7 @@ const FILES = [
 [ -d /run/kw-lower/kw/distro/run ] && /run/kw-lower/bin/busybox cp -a /run/kw-lower/kw/distro/run/. /run/ 2>/dev/null || true
 exec /run/kw-lower/bin/busybox init
 `],
+  ["etc/hosts", 0o644, "127.0.0.1 localhost\n::1 localhost\n"],      // Docker fills this in only at run time
   ["usr/lib/kw-distro", 0o644, "uksnap\n"],
   ["usr/lib/kw-image", 0o644, info.Id + "\n"],
   ["etc/uksnap-workdir", 0o644, (c.WorkingDir || "/") + "\n"],

@@ -81,9 +81,9 @@ const here = (p) => new URL(p, location.href).href;
 const TEMPLATES = {
   FastAPI: { memory: 512, text: `FROM python:3.13-alpine
 RUN pip install fastapi uvicorn jinja2 python-multipart
-ADD ${here("../runners/uksnap_fastapi.py")} /opt/uksnap/uksnap_fastapi.py
+ADD ${here("../runners/uksnap_python.py")} /opt/uksnap/uksnap_python.py
 `, setup: `set -e
-python3 /opt/uksnap/uksnap_fastapi.py &
+python3 /opt/uksnap/uksnap_python.py &
 until [ -e /run/uksnap/ready ]; do kill -0 $!; sleep 0.2; done
 ` },
   "Node + Hono": { memory: 768, text: `FROM node:24-alpine

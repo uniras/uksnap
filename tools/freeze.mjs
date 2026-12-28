@@ -81,7 +81,13 @@ for d in sorted(m.distributions(), key=lambda d: d.metadata["Name"].lower()):
     print("|", M["Name"], "|", d.version, "|", l, "|")
 PY
       fi`)).stdout;
-    fs.writeFileSync(out + ".packages.md", `# Contents of ${path.basename(out)}\n\n${list}`);
+    const npm = (await sh(vm, `[ -d /node_modules ] && command -v node >/dev/null && node -e '
+      const fs = require("fs"), rows = [];
+      const walk = (dir) => { for (const n of fs.existsSync(dir) ? fs.readdirSync(dir) : []) { if (n[0] === "@") walk(dir + "/" + n); else if (n[0] !== ".") { try { const p = JSON.parse(fs.readFileSync(dir + "/" + n + "/package.json")); rows.push("| " + p.name + " | " + p.version + " | " + (p.license?.type ?? p.license ?? "unknown") + " |"); } catch {} walk(dir + "/" + n + "/node_modules"); } } };
+      walk("/node_modules");
+      console.log("## Node.js packages\\n\\nNode.js itself: " + process.version + "\\n\\n| Name | Version | License |\\n| --- | --- | --- |\\n" + rows.sort().join("\\n"));'`)).stdout;
+    const php = (await sh(vm, "command -v php >/dev/null && php -r 'echo \"## PHP\\n\\nPHP itself: \", PHP_VERSION, \" (PHP License 3.01)\\n\";'")).stdout;
+    fs.writeFileSync(out + ".packages.md", `# Contents of ${path.basename(out)}\n\n${[list, npm, php].filter(Boolean).join("\n")}`);
     vm.stop();
   }
 }

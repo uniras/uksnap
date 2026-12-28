@@ -4,7 +4,7 @@
 
 [unkernel](https://github.com/pithings/unkernel) runs real Linux inside a browser tab. But every time you start something heavy on it, such as FastAPI, you have to wait. uksnap saves the whole memory of a Linux that has finished starting up, and resumes from there the next time.
 
-Python written in your HTML runs on a real FastAPI, and code changes apply in under a second. There is no server and nothing to install.
+Python, TypeScript or PHP written in your HTML runs on real FastAPI, Hono or PHP, and code changes apply in about a second or less. There is no server and nothing to install.
 
 ## How fast is it?
 
@@ -23,12 +23,14 @@ The laptop is a low-end model with Intel HD Graphics 610. These times are measur
 - [FastAPI memo pad](https://uniras.github.io/uksnap/examples/fastapi/)
 - [To-do list in Python only](https://uniras.github.io/uksnap/examples/micropython/): the frontend is MicroPython (PyScript), the backend is FastAPI
 - [Brick breaker](https://uniras.github.io/uksnap/examples/game/): a game in MicroPython, with achievements judged and recorded by FastAPI
+- [Bookmarks](https://uniras.github.io/uksnap/examples/hono/): TypeScript on Hono and Node.js
+- [Guestbook](https://uniras.github.io/uksnap/examples/php/): PHP with htmx, using sessions and redirects
 - [Minimal example](https://uniras.github.io/uksnap/examples/minimal/)
 - [Build an image](https://uniras.github.io/uksnap/build/)
 
 uksnap is meant for Chrome and Edge 137 or later. unkernel also supports Firefox (153 or later) and Safari (27 or later), but uksnap has not been tested on them.
 
-## Write FastAPI in HTML
+## Write a backend in HTML
 
 ```html
 <script type="text/x-python" data-file="main.py">
@@ -41,47 +43,72 @@ def hello():
 </script>
 
 <script type="module">
-import { fastapi } from "https://uniras.github.io/uksnap/fastapi.js";
-fastapi({
-  image: "https://uniras.github.io/uksnap/images/fastapi.erofs",
-  snapshot: "https://uniras.github.io/uksnap/images/fastapi.snap",
-  prefix: "/api/",
-});
+import { serve } from "https://uniras.github.io/uksnap/serve.js";
+serve({ runtime: "python", prefix: "/api/" });
 console.log(await (await fetch("/api/hello")).json());
 </script>
 ```
 
-- Only `fetch()` calls whose URL starts with `prefix` go to FastAPI inside Linux. To move to a real server, just delete `fastapi({...})`.
-- A developer panel appears at the bottom of the page. Edit the Python and press `Ctrl+Enter` to apply it. Pass `panel: false` to hide the panel.
+| `runtime` | Main file | What it runs |
+| --- | --- | --- |
+| `"python"` | `main.py` | `app`, made with FastAPI or Flask (or any other ASGI or WSGI app) |
+| `"node"` | `main.ts` or `main.js` | the default export, made with Hono or Express, or an app that calls `app.listen()` |
+| `"php"` | `index.php` | plain PHP. Paths that are not files go to `index.php` |
+
+- Only `fetch()` calls whose URL starts with `prefix` go to the backend. Cookies and redirects work as they do with a real server. To move to one, just delete `serve({...})`.
+- Any `type` that the browser does not run is fine if there is a `data-file`, so you can choose one that your editor highlights, such as `text/typescript`. Other files, such as templates, work the same way: `<script type="text/x-uksnap" data-file="templates/page.html">`.
 - You can add external files with `<script type="text/x-python" src="lib.py">`, or by dropping them onto the panel.
+- A developer panel appears at the bottom of the page. Edit the code and press `Ctrl+Enter` to apply it. Pass `panel: false` to hide the panel.
 - A `uksnap:ready` event is sent to `document` (and reaches `window`) on startup and whenever the code is applied.
+- TypeScript is run by removing the types, so `enum` and other syntax that needs compiling does not work.
+- `fastapi({...})` from `fastapi.js` is the same as `serve({ runtime: "python", ... })`.
+
+### Commands
+
+The line under the log runs shell commands in `/app`, such as `python manage.py startapp blog`. Text files that a command creates or changes appear in the panel, so you can edit them and keep them with "Save HTML".
+
+To run something every time before the backend starts, use `before`:
+
+```js
+serve({ runtime: "python", prefix: "/api/", before: "python prepare.py" });
+```
+
+Commands of large frameworks are slow, because they load the framework from scratch each time (8 to 10 seconds for Django on our development machine). Run those from the panel when you need them, rather than in `before`.
+
+### htmx
+
+[htmx 4](https://four.htmx.org/) uses `fetch()`, so it works without any setup. Load it after uksnap. The [guestbook](examples/php/index.html) is an example.
+
+### Other frameworks
+
+Django (with Django REST framework) also works, as an API, on an image that has it installed. Frameworks that need more than an API, such as those that show whole pages at their own URLs, are not supported. To use your own image or another language, see [docs/runtimes.md](docs/runtimes.md).
 
 ### Write the frontend in Python too
 
-[PyScript](https://pyscript.net/) can run the frontend on MicroPython, which starts almost instantly. Its `fetch` reaches FastAPI in the same way. Load uksnap before PyScript, so that `fetch` is ready when your code starts:
+[PyScript](https://pyscript.net/) can run the frontend on MicroPython, which starts almost instantly. Its `fetch` reaches the backend in the same way. Load uksnap before PyScript, so that `fetch` is ready when your code starts:
 
 ```html
 <script type="module">
-import { fastapi } from "https://uniras.github.io/uksnap/fastapi.js";
-fastapi({ /* same as above */ });
+import { serve } from "https://uniras.github.io/uksnap/serve.js";
+serve({ runtime: "python", prefix: "/api/" });
 </script>
 <script type="module" src="https://pyscript.net/releases/2026.7.3/core.js"></script>
 
 <script type="mpy">
 from pyscript import document, fetch
 
-data = await (await fetch("/api/hello")).json()    # waits until FastAPI is ready
+data = await (await fetch("/api/hello")).json()    # waits until the backend is ready
 document.body.append(data["hello"])
 </script>
 ```
 
 ### Saving
 
-"Save state" in the panel saves the running Linux in the browser, including SQLite data and the code you applied. The page continues from there next time. If the Python in the HTML has changed since then, the HTML wins and only the data is kept.
+"Save state" in the panel saves the running Linux in the browser, including SQLite data, cookies and the code you applied. The page continues from there next time. If the code in the HTML has changed since then, the HTML wins and only the data is kept.
 
-- **Auto-save** can be switched on in the panel, and the choice is remembered for each page. Pass `autosave: true` to turn it on by default. It saves a few seconds after the last change. Each save writes the whole memory (about 94 MB for the FastAPI image), so it is off by default.
+- **Auto-save** can be switched on in the panel, and the choice is remembered for each page. Pass `autosave: true` to turn it on by default. It saves a few seconds after the last change. Each save writes the whole memory (about 100 MB for the Python image), so it is off by default.
 - **Leaving with unsaved changes** shows the browser's confirmation dialog.
-- Changes are detected from requests other than `GET` and `HEAD`, and from edits to the code. Data changed in any other way, such as by a background task, is not noticed. In that case, call `save()` on the object that `fastapi()` resolves to.
+- Changes are detected from requests other than `GET` and `HEAD`, new cookies, commands, and edits to the code. Data changed in any other way, such as by a background task, is not noticed. In that case, call `save()` on the object that `serve()` resolves to.
 - With `panel: false`, the confirmation only appears when `autosave` is on.
 - If the page is open in several tabs, the last save wins.
 
@@ -133,7 +160,7 @@ You can build with GitHub Actions, with Node.js on the command line, or in the b
 
 1. Fork this repository and enable workflows in the Actions tab.
 2. Set Settings > Pages > Source to "GitHub Actions".
-3. Put a `Dockerfile` and a `setup.sh` in `images/<name>/` and push to `main` (example: [images/fastapi/](images/fastapi/)).
+3. Put a `Dockerfile` and a `setup.sh` in `images/<name>/` and push to `main` (example: [images/python/](images/python/)).
 
 [The workflow](.github/workflows/pages.yml) builds and publishes everything, and you get `https://<user>.github.io/uksnap/images/<name>.erofs` and `.snap`. It builds with real Docker, so `apk`, `apt`, `COPY` and multi-stage builds all work.
 
@@ -149,7 +176,7 @@ With Node.js 24.20 or later, you can build on your own computer. Docker is not n
 
 ```sh
 npm ci
-node tools/build.mjs images/fastapi
+node tools/build.mjs images/python
 ```
 
 ### In the browser
@@ -163,7 +190,7 @@ Paste a `Dockerfile` and a `setup.sh` into [build/](https://uniras.github.io/uks
 ## How it works
 
 - **Freezing**: the snapshot feature of unkernel saves the whole memory of Linux. Imported modules and running processes come back exactly as they were.
-- **Applying changes by forking**: a Python process waits with FastAPI already imported. Every time you apply a change, it forks and the child runs your code, so the heavy imports are never repeated ([runners/uksnap_fastapi.py](runners/uksnap_fastapi.py)).
+- **Applying changes without restarting**: a Python process waits with the frameworks already imported, and forks for every version of your code. Node.js reloads only the modules in `/app`, and PHP reads the files on every request anyway ([runners/](runners/)).
 - **Storing in OPFS**: downloaded `.snap` files and saved states are kept inside the browser (OPFS). A `.snap` is downloaded again only when its contents change, not every time the site is deployed.
 
 ## Use it from a local HTML file
@@ -173,7 +200,7 @@ An HTML file opened by double-clicking (`file:///`) works too, as long as it loa
 ## Limitations
 
 - **Computation is slow.** Programs run on ARM64 emulation. Simple Python loops took 25 to 30 times as long as on Pyodide. uksnap is for prototyping and learning.
-- **Files are large.** The FastAPI image is an 85 MB `.erofs` and a 19 MB `.snap`. Only the needed parts of the `.erofs` are read, so startup transfers about 9 MB of it.
+- **Files are large.** The Python image is an 88 MB `.erofs` and a 20 MB `.snap`; Node.js is 154 MB and 36 MB, and PHP 106 MB and 10 MB. Only the needed parts of the `.erofs` are read.
 - **Files must match.** A `.snap` only works with the `.erofs` it was made from and the same version of unkernel. Otherwise uksnap falls back to a normal boot.
 - **Memory must be below 2 GB.** Browsers cannot resume anything larger.
 - **There is no network access from inside.**

@@ -1,0 +1,99 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Guestbook (PHP + htmx in the browser)</title>
+
+<!-- Backend: PHP inside Linux. It returns pieces of HTML, and htmx puts them on the page -->
+<script type="text/x-php" data-file="index.php">
+<?php
+require "db.php";
+session_start();
+
+$user = $_SESSION["user"] ?? null;
+$route = $_SERVER["REQUEST_METHOD"] . " " . parse_url($_SERVER["REQUEST_URI"], PHP_URL_PATH);
+$e = fn($text) => htmlspecialchars($text, ENT_QUOTES);
+
+switch ($route) {
+    case "POST /php/login":
+        $name = trim($_POST["name"] ?? "");
+        if ($name !== "") $_SESSION["user"] = mb_substr($name, 0, 30);
+        header("Location: /php/", true, 303);          // redirects and cookies work as usual
+        exit;
+    case "POST /php/logout":
+        session_destroy();
+        header("Location: /php/", true, 303);
+        exit;
+    case "POST /php/entries":
+        $text = trim($_POST["text"] ?? "");
+        if ($user && $text !== "") add_entry($user, mb_substr($text, 0, 200));
+        header("Location: /php/", true, 303);
+        exit;
+    case "GET /php/":
+        break;
+    default:
+        http_response_code(404);
+        exit("Not found");
+}
+?>
+<?php if ($user): ?>
+  <form hx-post="/php/entries">
+    <input name="text" aria-label="Message" placeholder="Leave a message, <?= $e($user) ?>" maxlength="200" autofocus>
+    <button>Sign</button>
+    <button type="button" class="quiet" hx-post="/php/logout">Leave</button>
+  </form>
+<?php else: ?>
+  <form hx-post="/php/login">
+    <input name="name" aria-label="Your name" placeholder="Your name" maxlength="30">
+    <button>Come in</button>
+  </form>
+<?php endif ?>
+<ul>
+<?php foreach (entries() as $row): ?>
+  <li><b><?= $e($row["name"]) ?></b> <?= $e($row["text"]) ?> <time><?= $e($row["at"]) ?></time></li>
+<?php endforeach ?>
+</ul>
+</script>
+<script type="text/x-php" data-file="db.php">
+<?php
+function db(): PDO {
+    static $db;
+    if (!$db) {
+        $db = new PDO("sqlite:/app/guestbook.db");
+        $db->exec("create table if not exists entry(id integer primary key, name text, text text, at text default current_timestamp)");
+    }
+    return $db;
+}
+
+function entries(): array {
+    return db()->query("select * from entry order by id desc limit 50")->fetchAll(PDO::FETCH_ASSOC);
+}
+
+function add_entry(string $name, string $text): void {
+    db()->prepare("insert into entry(name, text) values(?, ?)")->execute([$name, $text]);
+}
+</script>
+
+<!-- Load uksnap before htmx, so that its fetch() reaches PHP -->
+<script type="module">
+import { serve } from "../../serve.js";
+serve({ runtime: "php", prefix: "/php/" });
+</script>
+<script type="module" src="https://cdn.jsdelivr.net/npm/htmx.org@4.0.2/dist/htmx.esm.min.js"></script>
+
+<style>
+:root { color-scheme: light dark; }
+body { max-width: 36rem; margin: 2.5rem auto; padding: 0 1rem 5rem; font: 16px/1.7 "Segoe UI", "Hiragino Sans", "Yu Gothic UI", Meiryo, system-ui, sans-serif; background: light-dark(#fafbfa, #1c2223); color: light-dark(#1c2829, #dfe6e4); }
+form { display: flex; gap: .5rem; }
+input, button { font: inherit; color: inherit; background: none; border: 1px solid light-dark(#b9c4c2, #45504f); border-radius: 6px; padding: .3rem .7rem; }
+input { flex: 1; min-width: 0; } button { cursor: pointer; } .quiet { border-color: transparent; }
+ul { list-style: none; padding: 0; } li { padding: .5rem 0; border-bottom: 1px solid light-dark(#dbe2e0, #333d3e); overflow-wrap: anywhere; }
+time { float: right; font-size: .85rem; color: light-dark(#5b6a69, #93a19f); }
+</style>
+</head>
+<body>
+<h1>Guestbook</h1>
+<div id="book" hx-get="/php/" hx-trigger="load, uksnap:ready from:document" hx-target:inherited="this">Starting PHP</div>
+</body>
+</html>

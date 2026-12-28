@@ -68,7 +68,7 @@ def records():
 <!-- Load uksnap before PyScript, so that fetch() is ready when the game starts -->
 <script type="module">
 import { fastapi } from "../../fastapi.js";
-const app = fastapi({ image: "../../images/fastapi.erofs", snapshot: "../../images/fastapi.snap", prefix: "/api/" });
+const app = fastapi({ prefix: "/api/" });
 // The game calls this after each game, when a short pause does no harm (auto-save could hit in the middle of play)
 window.saveState = async () => (await app).save();
 </script>

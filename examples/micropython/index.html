@@ -50,7 +50,7 @@ def delete_todo(todo_id: int):
 <!-- Load uksnap before PyScript, so that fetch() is ready when the frontend starts -->
 <script type="module">
 import { fastapi } from "../../fastapi.js";
-fastapi({ image: "../../images/fastapi.erofs", snapshot: "../../images/fastapi.snap", prefix: "/api/", autosave: true });
+fastapi({ prefix: "/api/", autosave: true });
 </script>
 <script type="module" src="https://pyscript.net/releases/2026.7.3/core.js"></script>
 
