@@ -117,7 +117,7 @@ For a Node.js server, for example, `setup.sh` looks like this:
 ```sh
 set -e
 node server.mjs &
-until wget -qO- http://127.0.0.1:3000/; do kill -0 $!; sleep 0.2; done
+until wget -qO- http://127.0.0.1:3000/ 2>/dev/null; do kill -0 $!; sleep 0.2; done
 ```
 
 - Start servers in the background with `&`, and wait until they are ready before the script ends. Whatever is running in the background is frozen along with everything else. `kill -0 $!` stops the build if the server dies.
@@ -127,7 +127,7 @@ until wget -qO- http://127.0.0.1:3000/; do kill -0 $!; sleep 0.2; done
 - There is no network access. Install everything in the Dockerfile.
 - Without a `setup.sh`, the machine is frozen right after boot.
 
-You can build with GitHub Actions or in the browser.
+You can build with GitHub Actions, with Node.js on the command line, or in the browser. [docs/build.md](docs/build.md) explains the last two step by step.
 
 ### With GitHub Actions
 
@@ -143,11 +143,13 @@ You can build with GitHub Actions or in the browser.
 - The built files are not committed to git. They are reused until something in `images/`, `runners/` or `tools/`, `setup.js` or `package-lock.json` changes. To update the software inside, choose "Run workflow" in the Actions tab and tick the rebuild option.
 - The `.snap` is public. Do not put secrets into the build.
 
-With Docker and Node.js 24.20 or later, you can do the same on your own machine. If it is not arm64, you also need to set up QEMU.
+### With Node.js
+
+With Node.js 24.20 or later, you can build on your own computer. Docker is not needed, and `apk`, `apt` and `COPY` work. Multi-stage builds do not.
 
 ```sh
 npm ci
-npm run images
+node tools/build.mjs images/fastapi
 ```
 
 ### In the browser
